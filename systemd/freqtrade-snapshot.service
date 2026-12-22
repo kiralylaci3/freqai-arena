@@ -1,0 +1,8 @@
+[Unit]
+Description=Log Freqtrade Bot Snapshot to PostgreSQL freqai_hub
+After=network-online.target
+[Service]
+Type=oneshot
+WorkingDirectory=%h/freqtrade
+ExecStart=%h/freqtrade/.venv/bin/python %h/freqtrade/db_logger.py snapshot
+Nice=10

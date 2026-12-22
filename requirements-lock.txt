@@ -1,0 +1,36 @@
+# Pinned Python 3.12 package versions matching the production Ubuntu server
+# Freqtrade source: https://github.com/freqtrade/freqtrade.git @ 5defb92 (freqtrade 2026.11)
+freqtrade==2026.11
+ccxt==4.5.98
+TA-Lib==0.8.4
+technical==1.8.0
+datasieve==0.1.9
+catboost==1.2.10
+lightgbm==4.7.0
+xgboost==3.4.1
+scikit-learn==1.9.1
+numpy==2.5.5
+pandas==3.1.2
+scipy==1.18.1
+pyarrow==26.0.1
+optuna==5.1.0
+joblib==1.6.0
+psycopg2-binary==2.9.13
+SQLAlchemy==2.1.10
+fastapi==0.168.0
+uvicorn==0.56.0
+pydantic==2.14.4
+aiohttp==3.14.5
+httpx==0.28.1
+requests==2.34.2
+websockets==17.4
+PyYAML==6.0.4
+orjson==3.13.0
+python-rapidjson==1.26
+cachetools==8.0.5
+schedule==1.2.2
+sdnotify==0.3.2
+rich==15.0.0
+psutil==7.2.2
+tabulate==0.10.0
+questionary==2.1.1

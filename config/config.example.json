@@ -1,0 +1,220 @@
+{
+  "$schema": "https://schema.freqtrade.io/schema.json",
+  "trading_mode": "futures",
+  "margin_mode": "isolated",
+  "max_open_trades": 5,
+  "stake_currency": "USDC",
+  "stake_amount": "unlimited",
+  "tradable_balance_ratio": 0.97,
+  "fiat_display_currency": "USD",
+  "dry_run": false,
+  "dry_run_wallet": 1000,
+  "cancel_open_orders_on_exit": false,
+  "timeframe": "1h",
+  "entry_pricing": {
+    "price_side": "same",
+    "use_order_book": true,
+    "order_book_top": 1,
+    "price_last_balance": 0.0,
+    "check_depth_of_market": {
+      "enabled": false,
+      "bids_to_ask_delta": 1
+    }
+  },
+  "exit_pricing": {
+    "price_side": "same",
+    "use_order_book": true,
+    "order_book_top": 1
+  },
+  "exchange": {
+    "name": "binance",
+    "key": "",
+    "secret": "",
+    "ccxt_config": {
+      "urls": {
+        "api": {
+          "public": "https://demo-api.binance.com/api/v3",
+          "private": "https://demo-api.binance.com/api/v3",
+          "v1": "https://demo-api.binance.com/api/v1",
+          "sapi": "https://demo-api.binance.com/sapi/v1",
+          "sapiV2": "https://demo-api.binance.com/sapi/v2",
+          "sapiV3": "https://demo-api.binance.com/sapi/v3",
+          "sapiV4": "https://demo-api.binance.com/sapi/v4",
+          "dapiPublic": "https://demo-dapi.binance.com/dapi/v1",
+          "dapiPrivate": "https://demo-dapi.binance.com/dapi/v1",
+          "dapiPrivateV2": "https://demo-dapi.binance.com/dapi/v2",
+          "dapiData": "https://demo-dapi.binance.com/futures/data",
+          "eapiPublic": "https://demo-api.binance.com/eapi/v1",
+          "eapiPrivate": "https://demo-api.binance.com/eapi/v1",
+          "fapiPublic": "https://demo-fapi.binance.com/fapi/v1",
+          "fapiPublicV2": "https://demo-fapi.binance.com/fapi/v2",
+          "fapiPublicV3": "https://demo-fapi.binance.com/fapi/v3",
+          "fapiPrivate": "https://demo-fapi.binance.com/fapi/v1",
+          "fapiPrivateV2": "https://demo-fapi.binance.com/fapi/v2",
+          "fapiPrivateV3": "https://demo-fapi.binance.com/fapi/v3",
+          "fapiData": "https://demo-fapi.binance.com/futures/data",
+          "papi": "https://demo-api.binance.com/papi/v1",
+          "papiV2": "https://demo-api.binance.com/papi/v2"
+        }
+      },
+      "options": {
+        "enableDemoTrading": true,
+        "fetchCurrencies": false,
+        "fetchMarkets": {
+          "types": [
+            "linear"
+          ],
+          "loadAllOptions": false
+        },
+        "defaultType": "future"
+      }
+    },
+    "ccxt_async_config": {
+      "urls": {
+        "api": {
+          "public": "https://demo-api.binance.com/api/v3",
+          "private": "https://demo-api.binance.com/api/v3",
+          "v1": "https://demo-api.binance.com/api/v1",
+          "sapi": "https://demo-api.binance.com/sapi/v1",
+          "sapiV2": "https://demo-api.binance.com/sapi/v2",
+          "sapiV3": "https://demo-api.binance.com/sapi/v3",
+          "sapiV4": "https://demo-api.binance.com/sapi/v4",
+          "dapiPublic": "https://demo-dapi.binance.com/dapi/v1",
+          "dapiPrivate": "https://demo-dapi.binance.com/dapi/v1",
+          "dapiPrivateV2": "https://demo-dapi.binance.com/dapi/v2",
+          "dapiData": "https://demo-dapi.binance.com/futures/data",
+          "eapiPublic": "https://demo-api.binance.com/eapi/v1",
+          "eapiPrivate": "https://demo-api.binance.com/eapi/v1",
+          "fapiPublic": "https://demo-fapi.binance.com/fapi/v1",
+          "fapiPublicV2": "https://demo-fapi.binance.com/fapi/v2",
+          "fapiPublicV3": "https://demo-fapi.binance.com/fapi/v3",
+          "fapiPrivate": "https://demo-fapi.binance.com/fapi/v1",
+          "fapiPrivateV2": "https://demo-fapi.binance.com/fapi/v2",
+          "fapiPrivateV3": "https://demo-fapi.binance.com/fapi/v3",
+          "fapiData": "https://demo-fapi.binance.com/futures/data",
+          "papi": "https://demo-api.binance.com/papi/v1",
+          "papiV2": "https://demo-api.binance.com/papi/v2",
+          "ws": {
+            "spot": "wss://demo-stream.binance.com/ws",
+            "margin": "wss://demo-stream.binance.com/ws",
+            "linear": "wss://fstream.binancefuture.com/ws",
+            "inverse": "wss://dstream.binancefuture.com/ws",
+            "stock": "wss://demo-stream.binance.com/ws",
+            "option": "wss://demo-stream.binance.com/ws",
+            "optionMarket": "wss://demo-stream.binance.com/ws",
+            "optionPrivate": "wss://demo-stream.binance.com/ws",
+            "papi": "wss://demo-stream.binance.com/ws",
+            "ws-api": {
+              "spot": "wss://demo-ws-api.binance.com/ws-api/v3",
+              "linear": "wss://testnet.binancefuture.com/ws-fapi/v1",
+              "inverse": "wss://testnet.binancefuture.com/ws-dapi/v1"
+            }
+          }
+        }
+      },
+      "options": {
+        "enableDemoTrading": true,
+        "fetchCurrencies": false,
+        "fetchMarkets": {
+          "types": [
+            "linear"
+          ],
+          "loadAllOptions": false
+        },
+        "defaultType": "future"
+      }
+    },
+    "pair_whitelist": [
+      "1000PEPE/USDC:USDC",
+      "AAVE/USDC:USDC",
+      "ADA/USDC:USDC",
+      "AVAX/USDC:USDC",
+      "BCH/USDC:USDC",
+      "BNB/USDC:USDC",
+      "BTC/USDC:USDC",
+      "DOGE/USDC:USDC",
+      "ENA/USDC:USDC",
+      "ETH/USDC:USDC",
+      "FIL/USDC:USDC",
+      "LINK/USDC:USDC",
+      "LTC/USDC:USDC",
+      "NEAR/USDC:USDC",
+      "SOL/USDC:USDC",
+      "SUI/USDC:USDC",
+      "UNI/USDC:USDC",
+      "WLD/USDC:USDC",
+      "XRP/USDC:USDC",
+      "ZEC/USDC:USDC"
+    ],
+    "pair_blacklist": [
+      "(U|USDT|FDUSD|TUSD|USDP|DAI|BUSD|EUR|EURI|AEUR|EURC|GBP|AUD|TRY|BRL|JPY|USD1|RLUSD|USDE|XUSD|USDG|BFUSD|PAXG|XAUT|WBTC|BETH|WBETH|STETH|BNSOL|SOXL)/.*",
+      ".*(UP|DOWN|BEAR|BULL)/.*"
+    ]
+  },
+  "pairlists": [
+    {
+      "method": "StaticPairList"
+    }
+  ],
+  "freqai": {
+    "enabled": false,
+    "purge_old_models": 2,
+    "train_period_days": 30,
+    "backtest_period_days": 7,
+    "identifier": "GrokArenaFuturesV1",
+    "live_retrain_hours": 6,
+    "feature_parameters": {
+      "include_timeframes": [
+        "1h",
+        "4h"
+      ],
+      "include_corr_pairlist": [
+        "BTC/USDC:USDC",
+        "ETH/USDC:USDC"
+      ],
+      "label_period_candles": 12,
+      "include_shifted_candles": 2,
+      "DI_threshold": 0.9,
+      "weight_factor": 0.9,
+      "principal_component_analysis": false,
+      "use_SVM_to_remove_outliers": true,
+      "indicator_periods_candles": [
+        10,
+        20
+      ]
+    },
+    "data_split_parameters": {
+      "test_size": 0.25,
+      "random_state": 42,
+      "shuffle": false
+    },
+    "model_training_parameters": {
+      "n_estimators": 600,
+      "learning_rate": 0.03,
+      "num_leaves": 31,
+      "subsample": 0.8,
+      "colsample_bytree": 0.8,
+      "n_jobs": 1,
+      "verbose": -1
+    }
+  },
+  "api_server": {
+    "enabled": true,
+    "listen_ip_address": "127.0.0.1",
+    "listen_port": 8080,
+    "verbosity": "error",
+    "enable_openapi": false,
+    "jwt_secret_key": "<JWT_SECRET_KEY>",
+    "ws_token": "<WS_TOKEN>",
+    "CORS_origins": [],
+    "username": "<USERNAME>",
+    "password": "<PASSWORD>"
+  },
+  "bot_name": "freqtrade-arena-futures",
+  "initial_state": "running",
+  "force_entry_enable": false,
+  "internals": {
+    "process_throttle_secs": 3
+  },
+  "db_url": "<DB_URL>"
+}

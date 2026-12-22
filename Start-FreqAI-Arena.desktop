@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Start FreqAI Arena
+Comment=One-click install (first run) or start and verify FreqAI Arena
+Exec=bash -c 'cd "__REPO_DIR__" && ./start.sh'
+Icon=utilities-terminal
+Terminal=true
+Categories=Utility;

@@ -1,0 +1,13 @@
+[Unit]
+Description=Purged CatBoost Retrain for GrokArenaFuturesGenericV1 (futures_top20_v1 winner)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/tmp
+ExecStart=%h/freqtrade/.venv/bin/python %h/freqtrade/arena/train_ft20_winner.py
+Nice=15
+CPUQuota=50%
+Environment=OMP_NUM_THREADS=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1

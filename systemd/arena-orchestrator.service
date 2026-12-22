@@ -1,0 +1,18 @@
+[Unit]
+Description=FreqAI Arena Persistent Tournament Orchestrator (auto stage-advance & ranking, never touches live/demo bots)
+After=network-online.target postgresql.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/freqtrade/arena
+Environment=OMP_NUM_THREADS=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
+Environment=PYTHONUNBUFFERED=1
+Nice=10
+ExecStart=%h/freqtrade/.venv/bin/python %h/freqtrade/arena/arena_orchestrator.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,9 @@
+[Unit]
+Description=Weekly Arena Retest Timer (Every Sunday 23:00 Europe/Budapest)
+
+[Timer]
+OnCalendar=Sun *-*-* 23:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

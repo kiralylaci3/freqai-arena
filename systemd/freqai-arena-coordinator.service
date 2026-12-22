@@ -1,0 +1,14 @@
+[Unit]
+Description=FreqAI Arena SQL Coordinator (PostgreSQL Job Lease & Leaderboard)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/freqtrade/arena
+ExecStart=%h/freqtrade/.venv/bin/python %h/freqtrade/arena/coordinator.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

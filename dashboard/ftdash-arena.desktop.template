@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=FreqAI Arena Dashboard
+Comment=FreqAI Arena live status dashboard (:8080)
+Exec=__TERM_CMD__
+X-GNOME-Autostart-enabled=true

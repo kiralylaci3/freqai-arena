@@ -1,0 +1,21 @@
+[Unit]
+Description=FreqAI Arena Persistent Auto-Worker (1 core, low priority)
+After=network-online.target postgresql.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/freqtrade/arena
+Environment=OMP_NUM_THREADS=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
+Environment=NUMEXPR_NUM_THREADS=1
+Environment=PYTHONUNBUFFERED=1
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+ExecStart=%h/freqtrade/.venv/bin/python %h/freqtrade/arena/arena_auto_worker.py --worker-id %H-w1 --data-dir %h/freqtrade/arena/futures_top20/data --cache-dir %h/freqtrade/arena/code_cache --poll-sec 3.0
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

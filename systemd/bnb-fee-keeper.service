@@ -1,0 +1,9 @@
+[Unit]
+Description=Binance Spot 10-minute Automatic BNB Fee Keeper (Demo & Live)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/freqtrade/.venv/bin/python %h/freqtrade/arena/bnb_fee_keeper.py
+Nice=10

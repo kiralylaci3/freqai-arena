@@ -1,0 +1,16 @@
+[Unit]
+Description=Weekly Distributed Arena Retest & Safe DEMO Winner Switch (12x6x3, rolling windows)
+After=network-online.target postgresql.service arena-orchestrator.service arena-worker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/tmp
+ExecStart=%h/freqtrade/.venv/bin/python %h/freqtrade/arena/weekly_arena_retest.py
+Nice=15
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CPUQuota=60%
+Environment=OMP_NUM_THREADS=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
+Environment=PYTHONUNBUFFERED=1

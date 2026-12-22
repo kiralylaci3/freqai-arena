@@ -1,0 +1,10 @@
+[Unit]
+Description=FreqAI AI API Gateway (Bearer, 127.0.0.1 + Tailscale :8091)
+After=network-online.target
+[Service]
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do ip -4 addr show tailscale0 | grep -q "inet 100." && exit 0; sleep 2; done; exit 0'
+ExecStart=/usr/bin/python3 %h/freqtrade/ai_api_gateway.py
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=default.target

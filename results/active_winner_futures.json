@@ -1,0 +1,22 @@
+{
+  "updated_at": "2026-12-22T00:01:15.130106+00:00",
+  "tournament_id": "futures_top20_v1",
+  "strategy_id": "s03_ema_trend_pullback",
+  "strategy_name": "EMA Trend Pullback",
+  "model_id": "catboost",
+  "model_name": "CatBoost",
+  "p1_cum_net": 20.5,
+  "p1_pf": 1.37,
+  "p2_cum_net": 16.25,
+  "p2_pf": 1.941,
+  "score": 3.4545,
+  "exit_mode": "be_trail",
+  "exit_mode_spec": "Mode B BE+Trail: init -1.3x ATR; +1.5x -> BE +0.25%; +2.6x -> trail max(+1.8x, peak - 1.2x); 72h max hold",
+  "val_thr": 0.6,
+  "full_oos_cum_net": 40.08,
+  "full_oos_pf": 1.507,
+  "full_oos_max_dd": 8.13,
+  "holdout_max_dd": 5.85,
+  "holdout_trades": 112,
+  "model_path": "user_data/models/ft20_s03_catboost/catboost_s03_be_trail.cbm"
+}
