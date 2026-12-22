@@ -23,6 +23,12 @@ CONFIRM_OLD_OFF=0
 RESTORE_FILE=""
 RESTORE_PASS_FILE=""
 DEMO_KEY_FILE=""
+LIVE_KEY_FILE=""
+MODE_LOCAL=0
+MODE_BINANCE=0
+MODE_LIVE=0
+CHANGE_MODE=0
+DRY_RUN_WALLET=5000
 PG_HOST="127.0.0.1"
 PG_PORT="5432"
 STOP_AFTER=""
@@ -35,7 +41,13 @@ Options:
   --restore FILE             Restore from an encrypted .tar.gz.enc backup
   --passphrase-file FILE     Passphrase file for --restore (non-interactive)
   --demo-key-file FILE       File with FREQTRADE__EXCHANGE__KEY / SECRET (non-interactive)
-  --confirm-old-server-off   Confirm old server is turned off before starting demo bot
+  --live-key-file FILE       File with live API key/secret (non-interactive; requires --live)
+  --local-demo               Non-interactive: local dry-run demo (default if no mode flag)
+  --binance-demo             Non-interactive: Binance demo
+  --live                     Non-interactive: LIVE trading (never selected without this flag)
+  --dry-run-wallet N         Local demo simulated USDC balance (default: 5000)
+  --change-mode              Change the remembered trading mode
+  --confirm-old-server-off   Confirm old server is turned off before starting a keyed bot
   --non-interactive          Run without interactive prompts
   --freqtrade-dir DIR        Target Freqtrade directory (default: ~/freqtrade)
   --secrets-dir DIR          Target secrets directory (default: ~/.config/freqai-secrets)
@@ -58,6 +70,12 @@ while [[ $# -gt 0 ]]; do
     --restore) RESTORE_FILE="$2"; shift 2 ;;
     --passphrase-file) RESTORE_PASS_FILE="$2"; shift 2 ;;
     --demo-key-file) DEMO_KEY_FILE="$2"; shift 2 ;;
+    --live-key-file) LIVE_KEY_FILE="$2"; shift 2 ;;
+    --local-demo) MODE_LOCAL=1; shift ;;
+    --binance-demo) MODE_BINANCE=1; shift ;;
+    --live) MODE_LIVE=1; shift ;;
+    --dry-run-wallet) DRY_RUN_WALLET="$2"; shift 2 ;;
+    --change-mode) CHANGE_MODE=1; shift ;;
     --confirm-old-server-off) CONFIRM_OLD_OFF=1; shift ;;
     --non-interactive) NON_INTERACTIVE=1; shift ;;
     --freqtrade-dir) FREQTRADE_DIR="$2"; shift 2 ;;
@@ -230,6 +248,10 @@ cp -a "$REPO_DIR/scripts/ai_api_gateway.py" "$FREQTRADE_DIR/ai_api_gateway.py"
 cp -a "$REPO_DIR/scripts/db_logger.py" "$FREQTRADE_DIR/db_logger.py"
 cp -a "$REPO_DIR/dashboard/ftdash_arena.py" "$FREQTRADE_DIR/ftdash_arena.py"
 cp -a "$REPO_DIR/dashboard/ftdash-arena.sh" "$HOME/.local/bin/ftdash-arena"
+cp -a "$REPO_DIR/scripts/trading_mode.py" "$FREQTRADE_DIR/trading_mode.py"
+cp -a "$REPO_DIR/scripts/run_arena_bot.sh" "$FREQTRADE_DIR/run_arena_bot.sh"
+cp -a "$REPO_DIR/scripts/validate_exchange_keys.py" "$FREQTRADE_DIR/validate_exchange_keys.py"
+chmod +x "$FREQTRADE_DIR/run_arena_bot.sh"
 chmod +x "$HOME/.local/bin/ftdash-arena" \
          "$FREQTRADE_DIR/ai_api_gateway.py" \
          "$FREQTRADE_DIR/db_logger.py" \
@@ -239,10 +261,7 @@ chmod +x "$HOME/.local/bin/ftdash-arena" \
          "$FREQTRADE_DIR/arena/train_ft20_winner.py" \
          "$FREQTRADE_DIR/arena/futures_top20/download_fapi_1m.py"
 
-if [[ ! -f "$FREQTRADE_DIR/arena/active_winner_futures.json" ]]; then
-  cp "$REPO_DIR/results/active_winner_futures.json" "$FREQTRADE_DIR/arena/active_winner_futures.json"
-fi
-
+# Do not activate the shipped winner. The initial Arena test selects the first winner.
 echo "[OK]   Code, all 12 strategies, GrokArenaFuturesGenericV1, weekly retest, API gateway, and dashboard deployed."
 mark_done "deploy_code"
 
@@ -296,59 +315,50 @@ ENV
   echo "[OK]   Generated fresh local hub PostgreSQL credentials: pg_credentials.env (0600)."
 fi
 
-# Demo Binance API keys
-if [[ ! -f "$SECRETS_DIR/binance_demo.env" ]]; then
-  if [[ -n "$DEMO_KEY_FILE" && -f "$DEMO_KEY_FILE" ]]; then
-    cp "$DEMO_KEY_FILE" "$SECRETS_DIR/binance_demo.env"
-    chmod 600 "$SECRETS_DIR/binance_demo.env"
-    echo "[OK]   Loaded Binance Demo API keys from file (0600)."
-  elif [[ "$NON_INTERACTIVE" -eq 0 ]]; then
-    echo "Enter your Binance DEMO API credentials (input is hidden):"
-    read -rs -p "Binance DEMO API Key: " DKEY; echo
-    read -rs -p "Binance DEMO API Secret: " DSEC; echo
-    umask 077
-    cat > "$SECRETS_DIR/binance_demo.env" <<ENV
-FREQTRADE__EXCHANGE__KEY=$DKEY
-FREQTRADE__EXCHANGE__SECRET=$DSEC
-ENV
-    chmod 600 "$SECRETS_DIR/binance_demo.env"
-    unset DKEY DSEC
-    echo "[OK]   Saved binance_demo.env (0600)."
-  else
-    umask 077
-    cat > "$SECRETS_DIR/binance_demo.env" <<ENV
-FREQTRADE__EXCHANGE__KEY=PLACEHOLDER_DEMO_KEY
-FREQTRADE__EXCHANGE__SECRET=PLACEHOLDER_DEMO_SECRET
-ENV
-    chmod 600 "$SECRETS_DIR/binance_demo.env"
-    echo "[WARN] Created placeholder binance_demo.env (non-interactive mode without --demo-key-file)."
-  fi
+# Trading mode, keys, and YES confirmation are asked up front, before the long Arena test.
+SETUP_ARGS=()
+[[ "$NON_INTERACTIVE" -eq 1 ]] && SETUP_ARGS+=(--non-interactive)
+[[ "$CHANGE_MODE" -eq 1 ]] && SETUP_ARGS+=(--change-mode)
+[[ "$MODE_LOCAL" -eq 1 ]] && SETUP_ARGS+=(--local-demo)
+[[ "$MODE_BINANCE" -eq 1 ]] && SETUP_ARGS+=(--binance-demo)
+[[ "$MODE_LIVE" -eq 1 ]] && SETUP_ARGS+=(--live)
+[[ -n "$DEMO_KEY_FILE" ]] && SETUP_ARGS+=(--demo-key-file "$DEMO_KEY_FILE")
+[[ -n "$LIVE_KEY_FILE" ]] && SETUP_ARGS+=(--live-key-file "$LIVE_KEY_FILE")
+[[ "$CONFIRM_OLD_OFF" -eq 1 ]] && SETUP_ARGS+=(--confirm-old-server-off)
+SETUP_ARGS+=(--dry-run-wallet "$DRY_RUN_WALLET")
+if [[ "$RESTORED_FROM_BACKUP" -eq 1 ]]; then
+  SETUP_ARGS+=(--restore-keep-demo-mode)
 fi
-
-# Freqtrade demo config (port 8080) with freshly generated FreqUI password & JWT
-if [[ ! -f "$FREQTRADE_DIR/user_data/config_arena_futures.json" ]]; then
-  WEBUI_PASS="$(rand_hex 12)"
-  JWT_SEC="$(rand_hex 32)"
-  WS_TOK="$(rand_hex 24)"
-  umask 077
-  "$FREQTRADE_DIR/.venv/bin/python" - <<PY
-import json, pathlib
-cfg = json.loads(pathlib.Path("$REPO_DIR/config/config.example.json").read_text(encoding="utf-8"))
-cfg.setdefault("api_server", {})
-cfg["api_server"]["listen_port"] = 8080
-cfg["api_server"]["username"] = "freqtrader"
-cfg["api_server"]["password"] = "$WEBUI_PASS"
-cfg["api_server"]["jwt_secret_key"] = "$JWT_SEC"
-cfg["api_server"]["ws_token"] = "$WS_TOK"
-out = pathlib.Path("$FREQTRADE_DIR/user_data/config_arena_futures.json")
-out.parent.mkdir(parents=True, exist_ok=True)
-out.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-PY
-  chmod 600 "$FREQTRADE_DIR/user_data/config_arena_futures.json"
-  unset WEBUI_PASS JWT_SEC WS_TOK
-  echo "[OK]   Created config_arena_futures.json on port 8080 with fresh local WebUI password (0600)."
+echo "[INFO] Asking trading-mode questions before the long Arena test..."
+if ! "$FREQTRADE_DIR/.venv/bin/python" "$REPO_DIR/scripts/first_run_setup.py" "${SETUP_ARGS[@]}"; then
+  echo "[FAIL] Trading-mode setup failed." >&2
+  exit 1
 fi
+TRADING_MODE="$("$FREQTRADE_DIR/.venv/bin/python" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("mode",""))' "$STATE_DIR/last_setup.json")"
+CONFIRM_OLD_OFF_JSON="$("$FREQTRADE_DIR/.venv/bin/python" -c 'import json,sys; print(1 if json.load(open(sys.argv[1])).get("confirm_old_off") else 0)' "$STATE_DIR/last_setup.json")"
+if [[ "$CONFIRM_OLD_OFF_JSON" == "1" ]]; then
+  CONFIRM_OLD_OFF=1
+fi
+echo "[OK]   Trading mode: $TRADING_MODE"
 mark_done "secrets_and_configs"
+
+if [[ "$CHANGE_MODE" -eq 1 && -f "$STATE_DIR/.installed" ]]; then
+  echo "[INFO] Mode change requested on an already installed machine."
+  if [[ "$SKIP_SYSTEMD" -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+    systemctl --user disable --now freqtrade-arena.service 2>/dev/null || true
+    systemctl --user disable --now freqtrade-arena-live.service 2>/dev/null || true
+    if [[ -f "$FREQTRADE_DIR/arena/active_winner_futures.json" ]]; then
+      if [[ "$TRADING_MODE" == "local_demo" || "$CONFIRM_OLD_OFF" -eq 1 ]]; then
+        systemctl --user enable --now freqtrade-arena.service
+        echo "[OK]   Bot restarted in mode $TRADING_MODE."
+      else
+        echo "[WARN] Bot left stopped because old server shutdown was not confirmed."
+      fi
+    fi
+  fi
+  echo "[OK]   Trading mode is now $TRADING_MODE. Databases stay separate per mode."
+  exit 0
+fi
 
 # ------------------------------------------------------------------
 # STEP 6: POSTGRESQL CONFIGURATION & SCHEMA
@@ -420,45 +430,28 @@ fi
 # STEP 7: MARKET DATA & ACTIVE WINNER MODEL BOOTSTRAP
 # ------------------------------------------------------------------
 echo ""
-echo "--- Step 7/10: Market data & active winner AI model bootstrap ---"
+echo "--- Step 7/10: Market data download ---"
 ACTIVE_MODEL_PATH="$(resolve_active_model_path)"
 DATA_DIR="$FREQTRADE_DIR/arena/futures_top20/data"
 
 if [[ "$SKIP_BOOTSTRAP" -eq 1 ]]; then
-  echo "[INFO] Skipping market data download & model training (--skip-bootstrap)."
-elif ! step_done "data_and_model_ready" || [[ -z "$ACTIVE_MODEL_PATH" || ! -s "$ACTIVE_MODEL_PATH" || ! -s "$DATA_DIR/features_1h.parquet" ]]; then
-  if [[ -n "$ACTIVE_MODEL_PATH" && -s "$ACTIVE_MODEL_PATH" ]]; then
-    echo "[INFO] Restored model found at $ACTIVE_MODEL_PATH. Syncing/refreshing top-20 Binance public market data..."
-  else
-    echo "[INFO] No trained model found (fresh install without backup)."
-    echo "[INFO] Downloading top-20 Binance USD-M Futures history (${BOOTSTRAP_DAYS} days) from public endpoints..."
-  fi
-
+  echo "[INFO] Skipping market data download (--skip-bootstrap)."
+elif [[ ! -s "$DATA_DIR/features_1h.parquet" ]] || ! step_done "data_and_model_ready"; then
+  echo "[INFO] Downloading top-20 Binance USD-M Futures history (${BOOTSTRAP_DAYS} days) from public endpoints..."
   "$FREQTRADE_DIR/.venv/bin/python" \
     "$FREQTRADE_DIR/arena/futures_top20/download_fapi_1m.py" \
     --out-dir "$DATA_DIR" \
     --days "$BOOTSTRAP_DAYS" \
     --build-features
-
-  ACTIVE_MODEL_PATH="$(resolve_active_model_path)"
-  if [[ -z "$ACTIVE_MODEL_PATH" || ! -s "$ACTIVE_MODEL_PATH" ]]; then
-    echo "[INFO] Training active winner model from downloaded market data (purged, no leakage)..."
-    "$FREQTRADE_DIR/.venv/bin/python" \
-      "$FREQTRADE_DIR/arena/train_ft20_winner.py" \
-      --no-sync \
-      --winner-file "$FREQTRADE_DIR/arena/active_winner_futures.json"
-    ACTIVE_MODEL_PATH="$(resolve_active_model_path)"
-  fi
-
-  if [[ -n "$ACTIVE_MODEL_PATH" && -s "$ACTIVE_MODEL_PATH" && -s "$DATA_DIR/features_1h.parquet" ]]; then
-    echo "[OK]   Market data and trained winner model are ready: $ACTIVE_MODEL_PATH"
+  if [[ -s "$DATA_DIR/features_1h.parquet" ]]; then
+    echo "[OK]   Market data is ready."
     mark_done "data_and_model_ready"
   else
-    echo "[FAIL] Bootstrap did not produce both market data and trained model." >&2
+    echo "[FAIL] Market data download did not produce features_1h.parquet." >&2
     exit 1
   fi
 else
-  echo "[OK]   Market data and active winner model already present (resuming)."
+  echo "[OK]   Market data already present (resuming)."
 fi
 
 # ------------------------------------------------------------------
@@ -482,8 +475,7 @@ chmod +x "$HOME/.config/autostart/ftdash-arena.desktop"
 
 DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
 mkdir -p "$DESKTOP_DIR"
-sed "s|__REPO_DIR__|$REPO_DIR|g" "$REPO_DIR/Start-FreqAI-Arena.desktop" > "$DESKTOP_DIR/Start-FreqAI-Arena.desktop"
-chmod +x "$DESKTOP_DIR/Start-FreqAI-Arena.desktop"
+"$FREQTRADE_DIR/.venv/bin/python" "$REPO_DIR/scripts/write_desktop_shortcut.py" --repo-dir "$REPO_DIR" --desktop-dir "$DESKTOP_DIR"
 echo "[OK]   Installed Desktop shortcut: $DESKTOP_DIR/Start-FreqAI-Arena.desktop"
 
 if [[ "$SKIP_LINGER" -eq 0 ]] && command -v loginctl >/dev/null 2>&1; then
@@ -492,8 +484,9 @@ fi
 
 if [[ "$SKIP_SYSTEMD" -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
   systemctl --user daemon-reload
-  # Explicitly keep live trading disabled and stopped (LIVE NEVER STARTS AUTOMATICALLY!)
+  # Legacy live unit stays unused so only one bot can run.
   systemctl --user disable --now freqtrade-arena-live.service 2>/dev/null || true
+  systemctl --user disable --now freqtrade-arena.service 2>/dev/null || true
   # Enable non-trading core services and timers (including weekly Arena retest)
   for s in freqai-arena-coordinator.service arena-orchestrator.service arena-worker.service freqai-ai-api.service; do
     systemctl --user enable --now "$s"
@@ -501,47 +494,93 @@ if [[ "$SKIP_SYSTEMD" -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && system
   for t in bnb-fee-keeper.timer freqtrade-arena-weekly.timer freqtrade-ft20-retrain.timer freqtrade-snapshot.timer; do
     systemctl --user enable --now "$t"
   done
-  echo "[OK]   Enabled core services & timers (including Sunday 23:00 weekly Arena retest). Live trading remains DISABLED and STOPPED."
+  echo "[OK]   Enabled core services & timers (including Sunday 23:00 weekly Arena retest). The trading bot stays stopped until the initial Arena test selects a winner."
 else
   echo "[INFO] Skipping live systemctl --user calls (--skip-systemd or no user bus)."
 fi
 mark_done "systemd_and_desktop"
 
 # ------------------------------------------------------------------
-# STEP 9: DOUBLE-TRADING & MODEL/DATA GUARD BEFORE DEMO BOT START
+# STEP 9: INITIAL ARENA TEST, WINNER TRAIN, THEN START THE CHOSEN BOT
 # ------------------------------------------------------------------
 echo ""
-echo "--- Step 9/10: Safety confirmation before starting Demo Bot ---"
-ACTIVE_MODEL_PATH="$(resolve_active_model_path)"
-READY_TO_TRADE=1
-if [[ -z "$ACTIVE_MODEL_PATH" || ! -s "$ACTIVE_MODEL_PATH" ]]; then
-  echo "[WARN] Active winner model missing ($ACTIVE_MODEL_PATH). Demo bot will NOT be started."
-  READY_TO_TRADE=0
-fi
-if [[ ! -s "$DATA_DIR/features_1h.parquet" ]]; then
-  echo "[WARN] Market data missing ($DATA_DIR/features_1h.parquet). Demo bot will NOT be started."
-  READY_TO_TRADE=0
-fi
-
-if [[ "$READY_TO_TRADE" -eq 1 && "$CONFIRM_OLD_OFF" -eq 0 && "$NON_INTERACTIVE" -eq 0 ]]; then
-  echo "SAFETY CHECK: Two servers must NEVER trade the same Binance account at the same time."
-  read -r -p "Type YES to confirm the old server is turned off (or press Enter to leave demo bot stopped): " ANS
-  if [[ "$ANS" == "YES" ]]; then
-    CONFIRM_OLD_OFF=1
+echo "--- Step 9/10: Initial Arena test and bot start ---"
+READY_TO_TRADE=0
+INITIAL_OK=0
+if [[ -f "$STATE_DIR/initial_arena.json" ]]; then
+  INIT_STATUS="$("$FREQTRADE_DIR/.venv/bin/python" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$STATE_DIR/initial_arena.json" 2>/dev/null || true)"
+  if [[ "$INIT_STATUS" == "ok" && -f "$FREQTRADE_DIR/arena/active_winner_futures.json" ]]; then
+    INITIAL_OK=1
+    echo "[OK]   Initial Arena test already succeeded; not repeating."
   fi
 fi
 
-if [[ "$SKIP_SYSTEMD" -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
-  if [[ "$READY_TO_TRADE" -eq 1 && "$CONFIRM_OLD_OFF" -eq 1 ]]; then
-    systemctl --user enable --now freqtrade-arena.service
-    echo "[OK]   Demo bot enabled and started (freqtrade-arena.service on port 8080)."
+# If a restore left open positions, manage their exits during the test with no new entries.
+OPEN_N=0
+if [[ -x "$FREQTRADE_DIR/.venv/bin/python" ]]; then
+  OPEN_N="$("$FREQTRADE_DIR/.venv/bin/python" "$REPO_DIR/scripts/trading_mode.py" open-trades | "$FREQTRADE_DIR/.venv/bin/python" -c 'import json,sys; d=json.load(sys.stdin); print(sum(int(v) for v in (d.get("all") or {}).values()))' 2>/dev/null || echo 0)"
+fi
+if [[ "${OPEN_N:-0}" -gt 0 ]]; then
+  echo "[INFO] Restored database has $OPEN_N open position(s). Starting the bot in exit-only mode during the Arena test."
+  touch "$STATE_DIR/block_new_entries"
+  if [[ "$SKIP_SYSTEMD" -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+    systemctl --user enable --now freqtrade-arena.service || true
+  fi
+fi
+
+if [[ "$INITIAL_OK" -eq 0 ]]; then
+  if [[ "$SKIP_BOOTSTRAP" -eq 1 ]]; then
+    echo "[WARN] Skipping initial Arena test because --skip-bootstrap was set. Trading will not start."
   else
-    systemctl --user disable --now freqtrade-arena.service 2>/dev/null || true
-    if [[ "$READY_TO_TRADE" -eq 0 ]]; then
-      echo "[WARN] Demo bot was NOT started because required market data and/or trained model are missing."
+    echo "[INFO] Running the fresh full Arena test (all 12 strategies, 6 models, 3 exits)."
+    echo "[INFO] Estimate: about 30-40 minutes on a small 2-core server, plus earlier data download and later training."
+    if ! "$FREQTRADE_DIR/.venv/bin/python" "$FREQTRADE_DIR/arena/weekly_arena_retest.py" --initial --skip-refresh; then
+      echo "[FAIL] Initial Arena test failed, was incomplete, or no candidate qualified."
+      echo "       Trading was NOT started and the shipped winner was NOT used."
+      echo "       Re-run ./start.sh to resume or retry."
+      systemctl --user disable --now freqtrade-arena.service 2>/dev/null || true
+      exit 1
+    fi
+    INITIAL_OK=1
+  fi
+fi
+
+ACTIVE_MODEL_PATH="$(resolve_active_model_path)"
+if [[ "$INITIAL_OK" -eq 1 && -n "$ACTIVE_MODEL_PATH" && -s "$ACTIVE_MODEL_PATH" && -s "$DATA_DIR/features_1h.parquet" ]]; then
+  READY_TO_TRADE=1
+fi
+
+if [[ "$READY_TO_TRADE" -eq 1 ]]; then
+  rm -f "$STATE_DIR/block_new_entries"
+fi
+
+if [[ "$SKIP_SYSTEMD" -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+  systemctl --user disable --now freqtrade-arena-live.service 2>/dev/null || true
+  START_BOT=0
+  if [[ "$READY_TO_TRADE" -eq 1 ]]; then
+    if [[ "$TRADING_MODE" == "local_demo" || "$CONFIRM_OLD_OFF" -eq 1 ]]; then
+      START_BOT=1
+    fi
+  fi
+  if [[ "$START_BOT" -eq 1 ]]; then
+    systemctl --user enable --now freqtrade-arena.service
+    if [[ "$TRADING_MODE" == "live" ]]; then
+      "$FREQTRADE_DIR/.venv/bin/python" "$REPO_DIR/scripts/trading_mode.py" set --mode live --live-started-once --dry-run-wallet "$DRY_RUN_WALLET" || true
+    fi
+    echo "[OK]   Bot enabled and started in mode $TRADING_MODE (freqtrade-arena.service on port 8080)."
+  else
+    if [[ "${OPEN_N:-0}" -gt 0 && "$READY_TO_TRADE" -eq 1 ]]; then
+      echo "[WARN] New entries stay blocked until YES is confirmed. Open positions are still managed."
+      touch "$STATE_DIR/block_new_entries"
+      systemctl --user enable --now freqtrade-arena.service || true
     else
-      echo "[WARN] Demo bot was NOT started because old server shutdown was not confirmed."
-      echo "       Once the old server is off, run: systemctl --user enable --now freqtrade-arena.service"
+      systemctl --user disable --now freqtrade-arena.service 2>/dev/null || true
+    fi
+    if [[ "$READY_TO_TRADE" -eq 0 ]]; then
+      echo "[WARN] Bot was NOT started because the initial Arena test has not selected a winner."
+    else
+      echo "[WARN] Bot was NOT started because old server shutdown was not confirmed."
+      echo "       Once the old server is off, run: ./start.sh"
     fi
   fi
 fi
@@ -562,9 +601,10 @@ VERIFY_ARGS=(--freqtrade-dir "$FREQTRADE_DIR" --secrets-dir "$SECRETS_DIR")
 echo ""
 echo "============================================================"
 echo " Installation finished!"
-echo " - Demo WebUI:   http://localhost:8080"
+echo " - Mode:         ${TRADING_MODE:-unset}"
+echo " - WebUI:        http://localhost:8080"
 echo " - Weekly test:  Every Sunday 23:00 (freqtrade-arena-weekly.timer)"
-echo " - Live bot:     OFF and DISABLED (by design)"
+echo " - Change mode:  ./start.sh --change-mode"
 echo " - Tailscale:    If not logged in yet, run: sudo tailscale up"
-echo " - Re-check:     Double-click Start-FreqAI-Arena on Desktop or run ./scripts/verify.sh"
+echo " - Re-check:     Right-click start.sh → Run as a Program, or run ./scripts/verify.sh"
 echo "============================================================"

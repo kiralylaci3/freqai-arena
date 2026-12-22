@@ -86,7 +86,7 @@ if [[ -f "$FREQTRADE_DIR/pg_credentials.env" ]]; then
 fi
 
 # 2. Freqtrade runtime configs & SQLite trade databases
-for f in config_arena_futures.json config_arena_live.json; do
+for f in config_arena_futures.json config_arena_live.json config_arena_local_demo.json; do
   if [[ -f "$FREQTRADE_DIR/user_data/$f" ]]; then
     cp -a "$FREQTRADE_DIR/user_data/$f" "$STAGING/config/$f"
   fi
@@ -95,6 +95,11 @@ shopt -s nullglob
 for db in "$FREQTRADE_DIR/user_data/"*.sqlite*; do
   cp -a "$db" "$STAGING/db/"
 done
+
+if [[ -f "$HOME/.local/share/freqai-arena/trading_mode.json" ]]; then
+  mkdir -p "$STAGING/state"
+  cp -a "$HOME/.local/share/freqai-arena/trading_mode.json" "$STAGING/state/trading_mode.json"
+fi
 
 # 3. Active winner state, rollback state files, and weekly results_auto
 for wf in "$FREQTRADE_DIR/arena/active_winner_futures.json"* "$FREQTRADE_DIR/arena/active_winner.json"*; do

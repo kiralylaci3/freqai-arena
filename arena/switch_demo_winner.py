@@ -4,7 +4,7 @@ switch_demo_winner.py — Safe automatic DEMO bot winner switcher with pre-train
 atomic active_winner_futures.json update, Freqtrade REST API health check, and
 automatic rollback to the previous winner on ANY failure.
 
-NEVER touches freqtrade-arena-live.service or any live config/account.
+Switches the single active-mode bot on port 8080. Never runs two mode bots at once.
 """
 import argparse
 import base64
@@ -25,7 +25,23 @@ ARENA_DIR = FREQTRADE_DIR / "arena"
 VENV_PY = FREQTRADE_DIR / ".venv" / "bin" / "python"
 TRAINER_SCRIPT = ARENA_DIR / "train_ft20_winner.py"
 DEFAULT_WINNER_PATH = ARENA_DIR / "active_winner_futures.json"
-DEFAULT_CONFIG_PATH = FREQTRADE_DIR / "user_data" / "config_arena_futures.json"
+def _default_config_path() -> pathlib.Path:
+    state = pathlib.Path(os.environ.get("STATE_DIR", str(pathlib.Path.home() / ".local/share/freqai-arena"))) / "trading_mode.json"
+    mapping = {
+        "local_demo": "config_arena_local_demo.json",
+        "binance_demo": "config_arena_futures.json",
+        "live": "config_arena_live.json",
+    }
+    mode = "binance_demo"
+    if state.exists():
+        try:
+            mode = json.loads(state.read_text(encoding="utf-8")).get("mode") or mode
+        except Exception:
+            pass
+    return FREQTRADE_DIR / "user_data" / mapping.get(mode, "config_arena_futures.json")
+
+
+DEFAULT_CONFIG_PATH = _default_config_path()
 DEFAULT_MODELS_BASE = FREQTRADE_DIR / "user_data" / "models" / "ft20_winners"
 DEFAULT_SERVICE_NAME = "freqtrade-arena.service"
 
@@ -158,6 +174,7 @@ def execute_safe_switch(
     restart_service: bool = False,
     simulate_health_failure: bool = False,
     skip_train: bool = False,
+    start_if_stopped: bool = False,
 ) -> dict:
     """
     Full safe switch with automatic rollback:
@@ -223,16 +240,21 @@ def execute_safe_switch(
         atomic_write_json(prev_backup, prev_winner)
     atomic_write_json(winner_path, new_winner)
 
-    # Step 3: Restart DEMO service only if explicitly requested or not active
+    # Step 3: Restart the active-mode service only if requested, or start it when allowed.
+    service_was_active = False
     if service_name:
         r_act = subprocess.run(["systemctl", "--user", "is-active", service_name], capture_output=True, text=True, timeout=5)
-        if restart_service or r_act.stdout.strip() != "active":
+        service_was_active = r_act.stdout.strip() == "active"
+        if restart_service or (start_if_stopped and not service_was_active):
             subprocess.run(["systemctl", "--user", "restart", service_name], check=False, timeout=30)
             time.sleep(3.0)
+            service_was_active = True
 
-    # Step 4: Health check
+    # Step 4: Health check only when the bot is supposed to be running.
     if simulate_health_failure:
         ok, hdetails = False, {"healthy": False, "error": "simulated_health_check_failure"}
+    elif service_name and not service_was_active and not start_if_stopped:
+        ok, hdetails = True, {"healthy": True, "skipped": "bot_not_running"}
     else:
         ok, hdetails = check_bot_health(
             config_path=config_path,

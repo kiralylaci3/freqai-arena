@@ -113,10 +113,29 @@ for script in \
   fi
 done
 
-if [[ -f "$FREQTRADE_DIR/arena/active_winner_futures.json" ]]; then
-  ok "Active winner file present ($FREQTRADE_DIR/arena/active_winner_futures.json)"
+MODE_LABEL="unset"
+if [[ -f "$HOME/.local/share/freqai-arena/trading_mode.json" ]]; then
+  MODE_LABEL="$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])).get("mode",""); print({"local_demo":"Local demo","binance_demo":"Binance demo","live":"LIVE"}.get(m,"unset"))' "$HOME/.local/share/freqai-arena/trading_mode.json" 2>/dev/null || echo unset)"
+fi
+ok "Active trading mode: $MODE_LABEL"
+
+INIT_STATUS=""
+if [[ -f "$HOME/.local/share/freqai-arena/initial_arena.json" ]]; then
+  INIT_STATUS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$HOME/.local/share/freqai-arena/initial_arena.json" 2>/dev/null || true)"
+fi
+if [[ "$INIT_STATUS" == "ok" ]]; then
+  ok "Initial Arena test succeeded"
+elif [[ -n "$INIT_STATUS" ]]; then
+  fail "Initial Arena test status is '$INIT_STATUS'" "Re-run ./start.sh to resume or retry the initial Arena test."
 else
-  fail "Active winner file missing" "Re-run ./install.sh or restore from backup."
+  fail "Initial Arena test has not succeeded yet" "Run ./start.sh and wait for the fresh Arena test to finish."
+fi
+
+if [[ -f "$FREQTRADE_DIR/arena/active_winner_futures.json" ]]; then
+  WINNER_DESC="$(python3 -c 'import json,sys; w=json.load(open(sys.argv[1])); print("%s / %s / %s" % (w.get("strategy_name", w.get("strategy_id")), w.get("model_name", w.get("model_id")), w.get("exit_mode")))' "$FREQTRADE_DIR/arena/active_winner_futures.json" 2>/dev/null || echo present)"
+  ok "Active winner file present ($WINNER_DESC)"
+else
+  fail "Active winner file missing" "The shipped winner is not used. Re-run ./start.sh so the initial Arena test can select a winner."
 fi
 
 if [[ "$SKIP_DATA_MODEL" -eq 0 && -x "$VENV_PY" ]]; then
@@ -146,7 +165,7 @@ PY
   if [[ "$DM_OUT" == OK:* ]]; then
     ok "Trained winner model & market data ready (${DM_OUT#OK:})"
   else
-    fail "Market data / model check failed: ${DM_OUT#BAD:}" "Run ./install.sh (without --skip-bootstrap) to download top-20 Binance data and train the active winner model."
+    fail "Market data / model check failed: ${DM_OUT#BAD:}" "Run ./start.sh (without --skip-bootstrap) to download data, run the initial Arena test, and train that test's winner."
   fi
 fi
 
@@ -223,7 +242,6 @@ if [[ "$SKIP_SYSTEMD" -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && system
     arena-orchestrator.service
     arena-worker.service
     freqai-ai-api.service
-    freqtrade-arena.service
   )
   for s in "${ENABLED_SVCS[@]}"; do
     if systemctl --user is-active --quiet "$s"; then
@@ -232,6 +250,16 @@ if [[ "$SKIP_SYSTEMD" -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && system
       fail "Service not active: $s" "Inspect logs: journalctl --user -u $s -n 40 --no-pager ; start with: systemctl --user start $s"
     fi
   done
+  if systemctl --user is-active --quiet freqtrade-arena.service; then
+    ok "Service active: freqtrade-arena.service ($MODE_LABEL)"
+  else
+    echo "[INFO] Trading bot freqtrade-arena.service is stopped (mode $MODE_LABEL). This is expected until the initial test succeeds and required confirmations are given."
+  fi
+  if systemctl --user is-active --quiet freqtrade-arena-live.service; then
+    fail "Legacy freqtrade-arena-live.service is active; only freqtrade-arena.service may run" "Stop it: systemctl --user disable --now freqtrade-arena-live.service"
+  else
+    ok "Only one bot unit is used (legacy live unit is stopped)"
+  fi
 
   ENABLED_TIMERS=(
     bnb-fee-keeper.timer
@@ -247,12 +275,10 @@ if [[ "$SKIP_SYSTEMD" -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && system
     fi
   done
 
-  if systemctl --user is-active --quiet freqtrade-arena-live.service; then
-    fail "Safety check: freqtrade-arena-live.service MUST stay stopped and disabled, but it is active!" "Stop immediately: systemctl --user disable --now freqtrade-arena-live.service"
-  elif systemctl --user is-enabled --quiet freqtrade-arena-live.service 2>/dev/null; then
-    fail "Safety check: freqtrade-arena-live.service MUST stay disabled, but it is enabled!" "Disable: systemctl --user disable freqtrade-arena-live.service"
+  if systemctl --user is-enabled --quiet freqtrade-arena-live.service 2>/dev/null; then
+    fail "Legacy freqtrade-arena-live.service must stay disabled" "Disable: systemctl --user disable freqtrade-arena-live.service"
   else
-    ok "Safety check: freqtrade-arena-live.service is disabled & stopped (as required)"
+    ok "Legacy live unit is disabled"
   fi
 else
   echo "[INFO] Skipping live systemd --user checks (no user systemd bus or --skip-systemd set)."
@@ -275,7 +301,11 @@ if [[ "$SKIP_WEBUI" -eq 0 ]]; then
   if curl -fsS --max-time 4 http://127.0.0.1:8080/api/v1/ping 2>/dev/null | grep -qi pong; then
     ok "Demo Bot WebUI / API responding on http://127.0.0.1:8080"
   else
-    fail "Demo Bot WebUI not responding on http://127.0.0.1:8080" "Check logs: journalctl --user -u freqtrade-arena.service -n 40 --no-pager"
+    if systemctl --user is-active --quiet freqtrade-arena.service 2>/dev/null; then
+      fail "Bot WebUI not responding on http://127.0.0.1:8080" "Check logs: journalctl --user -u freqtrade-arena.service -n 40 --no-pager"
+    else
+      echo "[INFO] WebUI is offline because the trading bot is stopped."
+    fi
   fi
 fi
 

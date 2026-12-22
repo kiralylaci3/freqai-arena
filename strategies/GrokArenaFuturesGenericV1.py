@@ -517,6 +517,27 @@ class GrokArenaFuturesGenericV1(IStrategy):
 
         return df
 
+    def _new_entries_blocked(self) -> bool:
+        flag = pathlib.Path(os.environ.get("STATE_DIR", str(pathlib.Path.home() / ".local/share/freqai-arena"))) / "block_new_entries"
+        return flag.exists()
+
+    def confirm_trade_entry(
+        self,
+        pair: str,
+        order_type: str,
+        amount: float,
+        rate: float,
+        time_in_force: str,
+        current_time: datetime,
+        entry_tag: Optional[str],
+        side: str,
+        **kwargs,
+    ) -> bool:
+        if self._new_entries_blocked():
+            logger.info("New entries blocked until the initial Arena winner is active.")
+            return False
+        return True
+
     def populate_entry_trend(self, df: DataFrame, metadata: dict) -> DataFrame:
         n = len(df)
         df["enter_long"] = 0
@@ -524,6 +545,8 @@ class GrokArenaFuturesGenericV1(IStrategy):
         df["enter_tag"] = ""
         df["ft20_prob"] = np.nan
         if n == 0:
+            return df
+        if self._new_entries_blocked():
             return df
 
         clf = self._refresh_winner_and_model()

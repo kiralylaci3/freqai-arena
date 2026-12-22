@@ -11,16 +11,17 @@
 
 A **FreqAI Arena** egy saját kriptós tesztrendszer és kereskedőbot-csomag **Ubuntu asztali (Desktop) szerverre**:
 - **12 saját stratégia** versenyez egymással **6 AI-modellel** és **3 kilépési szabállyal** elosztott tesztelésben.
-- A jelenlegi győztest futtatja a **Binance Demo USD-M Futures** bot a **8080-as porton**:
-  - Stratégia: generikus `GrokArenaFuturesGenericV1` (dinamikusan tölti az `active_winner_futures.json` alapján mind a 12 saját stratégia × 6 AI-modell × 3 kilépés bármelyikét; jelenlegi alap győztes: **EMA Trend Pullback** `s03_ema_trend_pullback`)
+- Az első indításkor a gép **friss, teljes Aréna-tesztet** futtat, és csak **ennek a tesztnek a győztesét** indítja. A repóban lévő korábbi győztes nem kap előnyt.
+- A kiválasztott győztest a **8080-as porton** futtatja a választott mód botja (**Local demo**, **Binance demo** vagy **LIVE**):
+  - Stratégia: generikus `GrokArenaFuturesGenericV1` (dinamikusan tölti az `active_winner_futures.json` alapján mind a 12 saját stratégia × 6 AI-modell × 3 kilépés bármelyikét)
   - AI-szűrő: **CatBoost** (belépési küszöb: `0.60`)
   - Kilépés: `be_trail` (3 másodpercenkénti ellenőrzés, legfeljebb 72 órás tartás)
 - **Automatikus heti Aréna-újrateszt (`freqtrade-arena-weekly.timer`, minden vasárnap 23:00):** 330 napos kiválasztási + legutóbbi 90 napos ellenőrző ablakon újraversenyezteti mind a 12 stratégiát (elosztva a LAN/Tailscale gépeken). Győztest csak a kódolt szabályok teljesülése esetén vált (és csak a demo boton); hibás vagy félbeszakadt teszt megtartja az aktuális győztest; váltáskor a nyitott pozíciókat nem zárja le erőszakkal, hiba esetén automatikusan visszaáll (rollback).
   - Pénzkezelés: 1× tőkeáttétel (Long + Short, isolated), 20 top USDC Futures pár, az egyenleg 97%-a, legfeljebb 5 nyitott pozíció.
-- **Az éles kereskedőbot (`freqtrade-arena-live.service`) alapból KI VAN KAPCSOLVA és LE VAN TILTVA.** A telepítő soha nem indítja el az éles kereskedést.
+- Az első kérdés: **Trade on a demo account?** Alapértelmezés: igen. Ha nem, **LIVE** kereskedés következik, `LIVE` begépelésével. Egyszerre csak egy mód botja futhat.
 - **A szerver egyedül is mindent elvégez** (kereskedés, adatbázis, koordinálás, tesztek, havi AI-újratanítás, automatikus indulás újraindítás után). A helyi hálózaton lévő Windows és Linux gépek csak gyorsítják a teszteket, de sosem kötelezőek.
 
-> **Őszinte megjegyzés az eredményekről:** A múltbeli teszt eredménye (kiválasztási időszak: +20,50%, ellenőrző hónapok: +16,25%, 5,85% visszaesés) túlnyomórészt eső piacon, short pozíciókkal született. Éles pénzes eredmény még nincs. **Ez nem pénzügyi tanácsadás.**
+> **Őszinte megjegyzés az eredményekről:** A múltbeli teszt eredménye (kiválasztási időszak: +20,50%, ellenőrző hónapok: +16,25%, 5,85% visszaesés) túlnyomórészt eső piacon, short pozíciókkal született. **Valós pénzes (LIVE) eredmény még nincs. Ez nem pénzügyi tanácsadás.**
 
 ---
 
@@ -30,15 +31,19 @@ A telepítő és az ellenőrző program minden üzenetet **egyszerű angol nyelv
 
 #### Előkészület
 1. Telepíts egy friss **Ubuntu Desktop** rendszert (64 bites, ajánlott legalább 4 GB RAM és 4 GB szabad tárhely).
-2. Töltsd le ezt a projektet:
-   ```bash
-   git clone <REPO_URL> ~/freqai-arena
-   cd ~/freqai-arena
-   ```
-3. Kattints jobb gombbal a `Start-FreqAI-Arena.desktop` fájlra és válaszd az **Allow Launching** *(Indítás engedélyezése)* menüpontot, majd kattints rá duplán — vagy indítsd terminálból:
-   ```bash
-   ./start.sh
-   ```
+2. Töltsd le a projektet. A repó privát, ezért a `git clone` bejelentkezést kér. Egyszerűbb a ZIP:
+   - GitHubon: **Code → Download ZIP**, majd csomagold ki (a mappa neve gyakran `freqai-arena-main`).
+   - Vagy: `git clone <REPO_URL> ~/freqai-arena`
+3. Nyisd meg a kicsomagolt mappát a Fájlokban. A gyökérben lévő `.desktop` fájlt a GNOME Fájlok egy szokásos mappában **nem indítja** (szövegszerkesztőben nyitja meg). Az első grafikus indítás:
+   - jobb klikk a `start.sh` fájlon → **Run as a Program** *(Futtatás programként)*
+   - vagy terminálban: `./start.sh`
+   A `start.sh` terminálablakot nyit, és hiba esetén nyitva hagyja az angol hibaüzenetet.
+4. Az első kérdések angolul, a hosszú teszt előtt:
+   - `Trade on a demo account?` — alap: yes
+   - ha igen: `Local demo or Binance demo?` — Local demo alapból 5000 USDC szimulált egyenleg, kulcs nélkül; Binance demo kulcs + titok (rejtett)
+   - ha nem: figyelmeztetés, pontosan `LIVE` begépelése, majd élő kulcs + titok
+   - kulcsos módnál: `Type YES to confirm the old server is turned off`
+5. Ezután jön az adatletöltés és a friss Aréna-teszt. Kis 2 magos szerveren a teszt nagyjából **30–40 perc** (becslés), plusz az adatletöltés és a tanítás.
 
 #### Mit csinál a telepítő automatikusan?
 1. **Előellenőrzés (Preflight):** ellenőrzi az operációs rendszert, processzor-architektúrát, RAM-ot, szabad tárhelyet, internetkapcsolatot, portokat (`5432`, `8080`, `8091`) és a már telepített programokat.
@@ -49,9 +54,9 @@ A telepítő és az ellenőrző program minden üzenetet **egyszerű angol nyelv
 6. **Önellenőrzés (Verification):** a végén lefut a `./scripts/verify.sh`, amely `[OK]` / `[FAIL]` listát ad a Python csomagokról, adatbázisokról, szolgáltatásokról, időzítőkről, WebUI-ról és a biztonsági zárról (éles bot = KI).
 
 #### Elkerülhetetlen kézi lépések (őszintén)
-- **Ubuntu ikon engedélyezése:** első alkalommal a `.desktop` fájlon jobb klikk → *Allow Launching*.
+- **Első indítás:** GNOME Fájlokban a mappában lévő `.desktop` nem megbízható indító. Használd a `start.sh` → *Run as a Program* útvonalat. A telepítő később létrehoz egy Asztal parancsikont a helyes abszolút útvonallal; azon első alkalommal jobb klikk → *Allow Launching*.
 - **`sudo` jelszó:** a rendszer csomagok (`apt`), a PostgreSQL és a Tailscale telepítéséhez az Ubuntu kérni fogja a felhasználói jelszavadat.
-- **Mentés visszaállítása vagy Demo kulcsok:** a telepítő megkérdezi:
+- **Mentés visszaállítása vagy mód/kulcsok:** a telepítő megkérdezi:
   - `Do you have an encrypted backup file (.tar.gz.enc) to restore? [y/N]:` *(Van-e titkosított mentésfájlod visszaállításhoz?)*
   - Ha nincs, rejtett bevitellel bekéri a Binance Demo API kulcsot és titkos kulcsot (`Binance DEMO API Key:`, `Binance DEMO API Secret:`), a helyi adatbázis- és WebUI-jelszavakat pedig magától legenerálja.
 - **Kettős kereskedés elleni biztonsági megerősítés:** a demo bot indítása előtt rákérdez:
@@ -63,7 +68,7 @@ A telepítő és az ellenőrző program minden üzenetet **egyszerű angol nyelv
   és nyisd meg a megjelenő linket a böngészőben.
 
 #### A `Start FreqAI Arena` parancsikon későbbi használata
-Az első telepítés után a parancsikon minden későbbi kattintáskor elindítja/ellenőrzi az aktív szolgáltatásokat, kiírja a WebUI címét (`http://localhost:8080`), és lefuttatja a teljes `[OK]` / `[FAIL]` ellenőrzést. A végén kiírja: `Press Enter to close this window...` *(Nyomj Entert az ablak bezárásához)*.
+Az első telepítés után a `start.sh` vagy az Asztal parancsikon minden későbbi indításkor a megjegyzett módot használja, elindítja/ellenőrzi a szolgáltatásokat, kiírja a WebUI címét (`http://localhost:8080`) és az aktív módot (**Local demo** / **Binance demo** / **LIVE**), majd lefuttatja az ellenőrzést. Módváltás: `./start.sh --change-mode` (nyitott pozícióknál megtagadja). A végén: `Press Enter to close this window...`
 
 ---
 
@@ -151,7 +156,7 @@ Online workerek listázása a szerveren:
 ```bash
 ~/freqtrade/.venv/bin/python ~/freqtrade/arena/arena_registry.py status
 ```
-Demo bot felülete: `http://localhost:8080` (vagy Tailscale IP-n: `http://<TAILSCALE_IP>:8080`).
+A bot felülete: `http://localhost:8080` (vagy Tailscale IP-n: `http://<TAILSCALE_IP>:8080`). Az aktív mód a verify és a dashboard jelvényén látszik: Local demo / Binance demo / LIVE.
 
 #### Frissítés
 ```bash
@@ -165,7 +170,7 @@ git pull
 - `[FAIL] PostgreSQL freqai_arena check failed` → Nem érhető el az adatbázis. Ellenőrizd: `sudo systemctl status postgresql`, szükség esetén `sudo systemctl start postgresql`, majd futtasd újra a `./install.sh`-t.
 - `[FAIL] Demo Bot WebUI not responding on http://127.0.0.1:8080` → A demo bot még indul (várj 15–30 mp-et) vagy nincs elindítva (ellenőrizd: `systemctl --user status freqtrade-arena.service`).
 - `[FAIL] Python package check failed` → Hiányzik vagy eltér egy csomagverzió. Futtasd újra a `./install.sh` szkriptet.
-- `[FAIL] Safety check: freqtrade-arena-live.service MUST stay stopped` → Az éles botot azonnal állítsd le: `systemctl --user disable --now freqtrade-arena-live.service`.
+- `[FAIL] Legacy freqtrade-arena-live.service is active` → Állítsd le: `systemctl --user disable --now freqtrade-arena-live.service`. Az aktív bot a `freqtrade-arena.service`.
 
 ---
 
@@ -202,16 +207,17 @@ Ha hasznosnak találod a projektet, az alábbi nyilvános címeken önkéntesen 
 
 **FreqAI Arena** is a self-contained crypto strategy tournament and trading bot package for an **Ubuntu Desktop server**:
 - **12 strategies** compete across **6 AI models** and **3 exit rules** using distributed PostgreSQL job scheduling.
-- The current winner runs on the **Binance Demo USD-M Futures** bot on port **8080**:
-  - Strategy: generic `GrokArenaFuturesGenericV1` (dynamically loads any of the 12 own strategies × 6 AI models × 3 exit modes from `active_winner_futures.json`; current default winner: **EMA Trend Pullback** `s03_ema_trend_pullback`)
+- On first start the machine runs a **fresh full Arena test** and starts trading only with **that test's winner**. The winner shipped in the repo gets no preference.
+- The selected winner runs on port **8080** in the chosen mode (**Local demo**, **Binance demo**, or **LIVE**):
+  - Strategy: generic `GrokArenaFuturesGenericV1` (dynamically loads any of the 12 own strategies × 6 AI models × 3 exit modes from `active_winner_futures.json`)
   - AI filter: **CatBoost** (entry threshold: `0.60`)
   - Exit: `be_trail` (3-second exit check interval, 72-hour max hold)
 - **Automatic weekly Arena retest (`freqtrade-arena-weekly.timer`, every Sunday 23:00):** re-evaluates all 12 strategies across a rolling 330-day selection window + latest 90-day check window (distributed across LAN/Tailscale machines). Replaces the winner only when the coded rules are met (demo bot only); a failed or incomplete run keeps the current winner; open positions are never force-closed on a switch, and any health failure triggers automatic rollback.
   - Position sizing: 1× leverage (Long + Short, isolated), top 20 USDC Futures pairs, 97% of USDC balance, max 5 open trades.
-- **The live trading bot (`freqtrade-arena-live.service`) is DISABLED and STOPPED by default.** The installer never starts live trading.
+- The first question is **Trade on a demo account?** (default yes). Answering no starts the LIVE path, which requires typing `LIVE` exactly. Only one mode's bot may run at a time.
 - **The server always works on its own** (trading, database, job coordination, tests, monthly AI retraining, automatic startup after reboot). Additional Windows and Linux machines on your LAN/Tailscale only speed up tests and are never required.
 
-> **Honest note on backtest results:** Backtest numbers (+20.50% selection period, +16.25% held-out months, 5.85% drawdown) were achieved mainly via shorts during a falling market. There are no live trading results yet. **Not financial advice.**
+> **Honest note on backtest results:** Backtest numbers (+20.50% selection period, +16.25% held-out months, 5.85% drawdown) were achieved mainly via shorts during a falling market. **There is no real-money (LIVE) track record yet. This is not financial advice.**
 
 ---
 
@@ -221,15 +227,19 @@ All installer, startup, backup/restore, worker, and verification messages are pr
 
 #### Preparation
 1. Install a fresh **Ubuntu Desktop** (64-bit, recommended at least 4 GB RAM and 4 GB free disk space).
-2. Clone this repository:
-   ```bash
-   git clone <REPO_URL> ~/freqai-arena
-   cd ~/freqai-arena
-   ```
-3. Right-click `Start-FreqAI-Arena.desktop` → choose **Allow Launching**, then double-click it — or launch from a terminal:
-   ```bash
-   ./start.sh
-   ```
+2. Download the project. The repository is private, so `git clone` needs a GitHub login. The ZIP route is simpler:
+   - On GitHub: **Code → Download ZIP**, then extract it (the folder is often named `freqai-arena-main`).
+   - Or: `git clone <REPO_URL> ~/freqai-arena`
+3. Open the extracted folder in Files. On stock Ubuntu GNOME, a `.desktop` file inside a normal folder is **not launched** (it opens in the text editor). The graphical first-run path is:
+   - right-click `start.sh` → **Run as a Program**
+   - or in a terminal: `./start.sh`
+   `start.sh` opens a terminal and keeps it open with a clear English error if something fails.
+4. Answer the first-run questions in English, before the long test:
+   - `Trade on a demo account?` — default yes
+   - if yes: `Local demo or Binance demo?` — Local demo uses a simulated wallet (default 5000 USDC) and needs no API keys; Binance demo asks for the demo key and secret (hidden)
+   - if no: a live-money warning, type `LIVE` exactly, then the live key and secret
+   - for keyed modes: `Type YES to confirm the old server is turned off`
+5. Then market data is downloaded and the fresh Arena test runs. On a small 2-core server the test is roughly **30–40 minutes** (an estimate), plus data download and training.
 
 #### What the installer does automatically
 1. **Preflight checks:** checks OS version, CPU architecture, RAM, free disk space, internet reachability, required ports (`5432`, `8080`, `8091`), and already-installed components.
@@ -240,9 +250,9 @@ All installer, startup, backup/restore, worker, and verification messages are pr
 6. **Verification:** runs `./scripts/verify.sh` at the end, printing an `[OK]` / `[FAIL]` checklist covering Python packages/versions, PostgreSQL schemas, services, timers, WebUI, and the safety check confirming live trading is OFF.
 
 #### Unavoidable manual steps (honestly documented)
-- **Ubuntu shortcut trust:** on first use, right-click `.desktop` → *Allow Launching*.
+- **First launch:** GNOME Files does not reliably launch a `.desktop` file from a normal folder. Use `start.sh` → *Run as a Program*. After install, the Desktop shortcut is written with the correct absolute path; on first use there, right-click → *Allow Launching*.
 - **`sudo` password:** Ubuntu will prompt for your password to install system packages, configure PostgreSQL, and install Tailscale.
-- **Backup restore or Demo keys:** the installer asks:
+- **Backup restore or mode/keys:** the installer asks:
   - `Do you have an encrypted backup file (.tar.gz.enc) to restore? [y/N]:`
   - Without a backup, it prompts for your Binance Demo API key and secret with hidden input (`Binance DEMO API Key:`, `Binance DEMO API Secret:`) and automatically generates fresh local passwords for PostgreSQL and FreqUI.
 - **Double-trading safety confirmation:** before starting the demo bot, it asks:
@@ -255,7 +265,7 @@ All installer, startup, backup/restore, worker, and verification messages are pr
   and open the login URL in your browser.
 
 #### Later clicks on `Start FreqAI Arena`
-After the initial installation, double-clicking the shortcut starts/checks all enabled services, prints the WebUI URL (`http://localhost:8080`), and runs the full `[OK]` / `[FAIL]` verification report, waiting at `Press Enter to close this window...`.
+After the initial installation, `start.sh` or the Desktop shortcut reuses the remembered mode, starts/checks services, prints the WebUI URL (`http://localhost:8080`) and the active mode (**Local demo** / **Binance demo** / **LIVE**), and runs verification. Change mode with `./start.sh --change-mode` (refused while positions are open). It waits at `Press Enter to close this window...`.
 
 ---
 
@@ -357,7 +367,7 @@ git pull
 - `[FAIL] PostgreSQL freqai_arena check failed` → Check `sudo systemctl status postgresql`, start if stopped (`sudo systemctl start postgresql`), and re-run `./install.sh`.
 - `[FAIL] Demo Bot WebUI not responding on http://127.0.0.1:8080` → Wait 15–30 seconds after startup or check `systemctl --user status freqtrade-arena.service`.
 - `[FAIL] Python package check failed` → Re-run `./install.sh` to repair missing or mismatched pinned packages.
-- `[FAIL] Safety check: freqtrade-arena-live.service MUST stay stopped` → Immediately stop it with `systemctl --user disable --now freqtrade-arena-live.service`.
+- `[FAIL] Legacy freqtrade-arena-live.service is active` → Stop it with `systemctl --user disable --now freqtrade-arena-live.service`. The active bot is `freqtrade-arena.service`.
 
 ---
 

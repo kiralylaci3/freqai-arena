@@ -364,22 +364,32 @@ def process_target(name: str, env_file: Path, base_url: str) -> None:
         session.close()
 
 
-def is_live_bot_started() -> bool:
-    for arg in ('is-active', 'is-enabled'):
-        res = subprocess.run(
-            ['systemctl', '--user', arg, '--quiet', 'freqtrade-arena-live.service'],
-            check=False,
-        )
-        if res.returncode == 0:
-            return True
-    return False
+def load_trading_mode() -> dict:
+    path = Path("~/.local/share/freqai-arena/trading_mode.json").expanduser()
+    if not path.exists():
+        return {}
+    try:
+        import json
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
 
 
 def main() -> None:
+    mode_state = load_trading_mode()
+    mode = str(mode_state.get("mode") or "")
+    if mode == "local_demo" or not mode:
+        append_log("status=SKIP reason='BNB fee keeper does not run in local demo'")
+        return
     for tgt in TARGETS:
-        if tgt['name'] == 'live' and not is_live_bot_started():
-            append_log("target=live status=SKIP reason='live bot not started yet'")
+        if tgt["name"] == "demo" and mode != "binance_demo":
             continue
+        if tgt["name"] == "live":
+            if mode != "live":
+                continue
+            if not mode_state.get("live_started_once"):
+                append_log("target=live status=SKIP reason='live bot not started yet'")
+                continue
         try:
             process_target(tgt['name'], tgt['env_file'], tgt['base_url'])
         except Exception as exc:

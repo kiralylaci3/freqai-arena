@@ -1,19 +1,11 @@
 [Unit]
-Description=Freqtrade Binance LIVE Arena Bot (GrokArenaAIV1)
+Description=Legacy unused live unit (FreqAI Arena runs live through freqtrade-arena.service)
 After=network-online.target
-Wants=network-online.target
 
 [Service]
-Type=simple
-WorkingDirectory=%h/freqtrade
-EnvironmentFile=%h/.config/freqai-secrets/binance_live.env
-ExecStart=%h/freqtrade/.venv/bin/freqtrade trade --config %h/freqtrade/user_data/config_arena_live.json --strategy GrokArenaAIV1 --freqaimodel LightGBMRegressor
-Restart=on-failure
-RestartSec=15
-Nice=12
-Environment=OMP_NUM_THREADS=1
-Environment=OPENBLAS_NUM_THREADS=1
-Environment=MKL_NUM_THREADS=1
+Type=oneshot
+ExecStart=/bin/false
+RemainAfterExit=no
 
 [Install]
 WantedBy=default.target

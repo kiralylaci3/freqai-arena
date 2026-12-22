@@ -1,13 +1,12 @@
 [Unit]
-Description=Freqtrade Arena Bot (Binance Demo USD-M Futures, GrokArenaFuturesGenericV1)
+Description=Freqtrade Arena Bot (active trading mode, GrokArenaFuturesGenericV1)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=%h/freqtrade
-EnvironmentFile=%h/.config/freqai-secrets/binance_demo.env
-ExecStart=%h/freqtrade/.venv/bin/freqtrade trade --config %h/freqtrade/user_data/config_arena_futures.json --strategy GrokArenaFuturesGenericV1
+ExecStart=%h/freqtrade/run_arena_bot.sh
 Restart=always
 RestartSec=15
 Nice=12

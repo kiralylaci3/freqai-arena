@@ -17,7 +17,23 @@ from rich.table import Table
 from rich.text import Text
 
 TZ = ZoneInfo("Europe/Budapest")
-CFG_PATH = next((p for p in (os.path.expanduser("~/freqtrade/user_data/config_arena_futures.json"), os.path.expanduser("~/freqtrade/user_data/config_arena.json")) if os.path.exists(p)), os.path.expanduser("~/freqtrade/user_data/config_arena_futures.json"))
+def _active_config_path():
+    mode_file = os.path.expanduser("~/.local/share/freqai-arena/trading_mode.json")
+    mapping = {
+        "local_demo": os.path.expanduser("~/freqtrade/user_data/config_arena_local_demo.json"),
+        "binance_demo": os.path.expanduser("~/freqtrade/user_data/config_arena_futures.json"),
+        "live": os.path.expanduser("~/freqtrade/user_data/config_arena_live.json"),
+    }
+    try:
+        import json as _json
+        mode = _json.load(open(mode_file, encoding="utf-8")).get("mode")
+        if mode in mapping and os.path.exists(mapping[mode]):
+            return mapping[mode]
+    except Exception:
+        pass
+    return next((p for p in (os.path.expanduser("~/freqtrade/user_data/config_arena_futures.json"), os.path.expanduser("~/freqtrade/user_data/config_arena.json")) if os.path.exists(p)), os.path.expanduser("~/freqtrade/user_data/config_arena_futures.json"))
+
+CFG_PATH = _active_config_path()
 
 
 def load_api_creds():
@@ -130,7 +146,19 @@ def build_dashboard(base, auth):
     state = show_cfg.get("state", "OFFLINE").upper()
     dry = show_cfg.get("dry_run", True)
     strat = show_cfg.get("strategy", "FreqaiExampleStrategy")
-    mode_badge = "[bold yellow]DRY-RUN (PAPIR)[/bold yellow]" if dry else "[bold red]LIVE[/bold red]"
+    mode_name = "Local demo" if dry else "Binance demo"
+    try:
+        import json as _json
+        mode = _json.load(open(os.path.expanduser("~/.local/share/freqai-arena/trading_mode.json"), encoding="utf-8")).get("mode")
+        mode_name = {"local_demo": "Local demo", "binance_demo": "Binance demo", "live": "LIVE"}.get(mode, mode_name)
+    except Exception:
+        pass
+    if mode_name == "LIVE":
+        mode_badge = "[bold red]LIVE[/bold red]"
+    elif mode_name == "Local demo":
+        mode_badge = "[bold yellow]Local demo[/bold yellow]"
+    else:
+        mode_badge = "[bold cyan]Binance demo[/bold cyan]"
     state_badge = "[bold green]RUNNING[/bold green]" if state == "RUNNING" else f"[bold red]{state}[/bold red]"
 
     layout = Layout()

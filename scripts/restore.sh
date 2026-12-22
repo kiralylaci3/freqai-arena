@@ -78,7 +78,7 @@ if [[ -f "$STAGING/secrets/pg_credentials.env" ]]; then
 fi
 
 # 2. Restore Freqtrade configs
-for f in config_arena_futures.json config_arena_live.json; do
+for f in config_arena_futures.json config_arena_live.json config_arena_local_demo.json; do
   if [[ -f "$STAGING/config/$f" ]]; then
     cp "$STAGING/config/$f" "$FREQTRADE_DIR/user_data/$f"
     chmod 600 "$FREQTRADE_DIR/user_data/$f"
@@ -167,6 +167,27 @@ if [[ "$SKIP_PG" -eq 0 ]]; then
       restore_pg "freqai_hub" "$STAGING/postgres/freqai_hub.dump" "${PGHOST:-127.0.0.1}" "${PGPORT:-5432}" "${PGDATABASE:-freqai_hub}" "${PGUSER:-freqai}" "${PGPASSWORD:-}"
     )
   fi
+fi
+
+# Restore trading mode only for demo modes. Live always needs typed LIVE on the new machine.
+if [[ -f "$STAGING/state/trading_mode.json" ]]; then
+  mkdir -p "$HOME/.local/share/freqai-arena"
+  python3 - <<PY
+import json, pathlib
+src = pathlib.Path("$STAGING/state/trading_mode.json")
+dst = pathlib.Path("$HOME/.local/share/freqai-arena/trading_mode.json")
+data = json.loads(src.read_text(encoding="utf-8"))
+mode = data.get("mode")
+if mode in ("local_demo", "binance_demo"):
+    data["confirm_old_off"] = False
+    dst.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    dst.chmod(0o600)
+    print(f"[OK]   Restored demo trading mode: {mode}")
+else:
+    if dst.exists():
+        dst.unlink()
+    print("[INFO] Live mode was not restored. The new machine must type LIVE again before live trading.")
+PY
 fi
 
 echo ""

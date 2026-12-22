@@ -1,46 +1,44 @@
 {
-  "$schema": "https://schema.freqtrade.io/schema.json",
   "trading_mode": "futures",
   "margin_mode": "isolated",
   "max_open_trades": 5,
   "stake_currency": "USDC",
   "stake_amount": "unlimited",
   "tradable_balance_ratio": 0.97,
-  "fiat_display_currency": "USD",
   "dry_run": false,
-  "cancel_open_orders_on_exit": false,
+  "dry_run_wallet": 5000,
   "timeframe": "1h",
   "exchange": {
     "name": "binance",
     "key": "",
     "secret": "",
     "ccxt_config": {
-      "enableRateLimit": true
-    },
-    "ccxt_async_config": {
-      "enableRateLimit": true
+      "enableRateLimit": true,
+      "options": {
+        "defaultType": "future"
+      }
     },
     "pair_whitelist": [
-      "BTC/USDC:USDC",
-      "ETH/USDC:USDC",
-      "SOL/USDC:USDC",
-      "XRP/USDC:USDC",
-      "DOGE/USDC:USDC",
-      "BNB/USDC:USDC",
-      "SUI/USDC:USDC",
+      "1000PEPE/USDC:USDC",
+      "AAVE/USDC:USDC",
       "ADA/USDC:USDC",
-      "LINK/USDC:USDC",
       "AVAX/USDC:USDC",
+      "BCH/USDC:USDC",
+      "BNB/USDC:USDC",
+      "BTC/USDC:USDC",
+      "DOGE/USDC:USDC",
+      "ENA/USDC:USDC",
+      "ETH/USDC:USDC",
+      "FIL/USDC:USDC",
+      "LINK/USDC:USDC",
       "LTC/USDC:USDC",
       "NEAR/USDC:USDC",
-      "ARB/USDC:USDC",
-      "OP/USDC:USDC",
+      "SOL/USDC:USDC",
+      "SUI/USDC:USDC",
       "UNI/USDC:USDC",
-      "AAVE/USDC:USDC",
-      "FIL/USDC:USDC",
       "WLD/USDC:USDC",
-      "ENA/USDC:USDC",
-      "BCH/USDC:USDC"
+      "XRP/USDC:USDC",
+      "ZEC/USDC:USDC"
     ],
     "pair_blacklist": []
   },
