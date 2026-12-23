@@ -66,6 +66,11 @@ if (-not (Test-StepDone "python_ready")) {
     Write-Host "[OK]   Python 3.12 available."
 }
 
+# Always refresh the worker program so an already joined machine gets extract-job protection.
+New-Item -ItemType Directory -Force -Path "$WorkerDir\futures_top20\data", "$WorkerDir\code_cache" | Out-Null
+Copy-Item "$RepoDir\arena\arena_auto_worker.py" "$WorkerDir\arena_auto_worker.py" -Force
+Copy-Item "$RepoDir\arena\arena_data_guard.py" "$WorkerDir\arena_data_guard.py" -Force
+
 # 3. Copy files & configure arena_db.env
 $envFile = "$WorkerDir\arena_db.env"
 if (-not (Test-StepDone "files_configured") -or -not (Test-Path $envFile)) {
@@ -76,6 +81,7 @@ if (-not (Test-StepDone "files_configured") -or -not (Test-Path $envFile)) {
 
     New-Item -ItemType Directory -Force -Path "$WorkerDir\futures_top20\data", "$WorkerDir\code_cache" | Out-Null
     Copy-Item "$RepoDir\arena\arena_auto_worker.py" "$WorkerDir\arena_auto_worker.py" -Force
+    Copy-Item "$RepoDir\arena\arena_data_guard.py" "$WorkerDir\arena_data_guard.py" -Force
     Copy-Item "$RepoDir\workers\arena_worker_supervisor.py" "$WorkerDir\arena_worker_supervisor.py" -Force
     Copy-Item "$RepoDir\arena\train_ft20_winner.py" "$WorkerDir\train_ft20_winner.py" -Force
     Copy-Item "$RepoDir\arena\futures_top20\ft20_core.py" "$WorkerDir\futures_top20\ft20_core.py" -Force

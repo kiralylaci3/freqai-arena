@@ -246,7 +246,7 @@ def execute_safe_switch(
         r_act = subprocess.run(["systemctl", "--user", "is-active", service_name], capture_output=True, text=True, timeout=5)
         service_was_active = r_act.stdout.strip() == "active"
         if restart_service or (start_if_stopped and not service_was_active):
-            subprocess.run(["systemctl", "--user", "restart", service_name], check=False, timeout=30)
+            subprocess.run(["systemctl", "--user", "enable", "--now", service_name], check=False, timeout=30)
             time.sleep(3.0)
             service_was_active = True
 

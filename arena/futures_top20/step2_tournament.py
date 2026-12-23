@@ -58,9 +58,9 @@ EXIT_SPECS = {
     "stepped_tp": "Mode C Stepped Dynamic Target Raise: init -1.3x/+2.6x ATR; +2.0x -> SL +1.0x / TP +4.0x; +3.5x -> SL +2.4x / TP +6.0x; 72h max hold",
 }
 
-MAX_OPEN = 5
+MAX_OPEN = 4
 EQUITY_UTIL = 0.97
-POS_FRAC = EQUITY_UTIL / MAX_OPEN  # 0.194 (19.4% per position)
+POS_FRAC = EQUITY_UTIL / MAX_OPEN  # 0.2425 (24.25% per position)
 THR_GRID = [0.45, 0.50, 0.55, 0.60]
 
 def ts_ms(y, mo, d, h=0):

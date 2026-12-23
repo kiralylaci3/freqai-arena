@@ -98,6 +98,8 @@ def ensure_registry_schema(conn):
             ALTER TABLE arena_tournaments ADD COLUMN IF NOT EXISTS eval_spec_json JSONB;
             ALTER TABLE arena_tournaments ADD COLUMN IF NOT EXISTS result_path TEXT;
             ALTER TABLE arena_tournaments ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
+            ALTER TABLE arena_tournaments ADD COLUMN IF NOT EXISTS data_hash TEXT;
+            ALTER TABLE arena_tournaments ADD COLUMN IF NOT EXISTS expected_extract_jobs INTEGER;
             CREATE TABLE IF NOT EXISTS arena_auto_workers (
                 worker_id      TEXT PRIMARY KEY,
                 hostname       TEXT NOT NULL,

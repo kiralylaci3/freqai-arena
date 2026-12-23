@@ -51,7 +51,8 @@ for p in (str(ARENA_DIR), str(FT20_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from arena_registry import load_db_env, connect_db
+from arena_registry import load_db_env, connect_db, ensure_registry_schema
+from arena_data_guard import compute_market_data_hash, extract_stage_ready, reject_stale_extracts
 import ft20_core as ft20
 import train_ft20_winner as trainer
 import switch_demo_winner as switcher
@@ -244,31 +245,63 @@ def refresh_all_data_and_features() -> tuple[int, dict]:
 
 def run_server_extract_stage(conn, tid: str, strategies: list[str], symbols: list[str]) -> None:
     """
-    Execute extract stage on the server using freshly refreshed DATA_DIR and store
-    job rows in ft20_jobs + parquet blobs in ft20_extract_blobs.
-    Running extract on the server prevents stale local data on remote Windows workers
-    from corrupting a freshly refreshed weekly run, while all eval jobs (95% of compute)
-    run distributed across coordinator + LAN workers reading blobs from PostgreSQL.
+    Register every extract job first, then run unfinished extracts on the coordinator
+    using freshly refreshed DATA_DIR. Remote workers never compute extract from local files.
     """
+    data_hash = compute_market_data_hash(DATA_DIR)
+    expected = len(strategies) * len(symbols)
+    with conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE arena_tournaments SET data_hash=%s, expected_extract_jobs=%s WHERE tournament_id=%s",
+            (data_hash, expected, tid),
+        )
+        for sid in strategies:
+            for sym in symbols:
+                jid = f"extract__{sid}__{sym}"
+                payload = json.dumps({"strategy_id": sid, "symbol": sym})
+                cur.execute("""
+                    INSERT INTO ft20_jobs (tournament_id, job_id, stage, payload_json, status, attempt)
+                    VALUES (%s, %s, 'extract', %s, 'pending', 0)
+                    ON CONFLICT (tournament_id, job_id) DO NOTHING
+                """, (tid, jid, payload))
+    reject_stale_extracts(conn, tid, data_hash)
+
     feat_all = pd.read_parquet(DATA_DIR / "features_1h.parquet")
     feat_by_sym = {
         s: g.sort_values("close_time").reset_index(drop=True)
         for s, g in feat_all.groupby("symbol")
     }
     done = 0
-    total = len(strategies) * len(symbols)
+    total = expected
     t0 = time.time()
     for sid in strategies:
         for sym in symbols:
             jid = f"extract__{sid}__{sym}"
-            payload = json.dumps({"strategy_id": sid, "symbol": sym})
+            with conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT status, result_json FROM ft20_jobs WHERE tournament_id=%s AND job_id=%s",
+                    (tid, jid),
+                )
+                row = cur.fetchone()
+                already_done = bool(row and row[0] == "done" and data_hash in str(row[1] or ""))
+                blob_ok = False
+                if already_done:
+                    cur.execute(
+                        "SELECT 1 FROM ft20_extract_blobs WHERE tournament_id=%s AND strategy_id=%s AND symbol=%s",
+                        (tid, sid, sym),
+                    )
+                    blob_ok = cur.fetchone() is not None
+            if already_done and blob_ok:
+                done += 1
+                continue
             jt0 = time.time()
             with conn, conn.cursor() as cur:
                 cur.execute("""
-                    INSERT INTO ft20_jobs (tournament_id, job_id, stage, payload_json, status, worker_id, attempt, started_at, lease_expires_at)
-                    VALUES (%s, %s, 'extract', %s, 'running', 'coordinator-weekly', 1, NOW(), NOW() + INTERVAL '60 seconds')
-                    ON CONFLICT (tournament_id, job_id) DO NOTHING
-                """, (tid, jid, payload))
+                    UPDATE ft20_jobs
+                    SET status='running', worker_id='coordinator-weekly', attempt=attempt+1,
+                        started_at=NOW(), lease_expires_at=NOW() + INTERVAL '60 seconds'
+                    WHERE tournament_id=%s AND job_id=%s
+                """, (tid, jid))
             df = ft20.extract_pair_strategy(sym, sid, feat_by_sym[sym], str(DATA_DIR))
             buf = io.BytesIO()
             df.to_parquet(buf, index=False)
@@ -279,6 +312,7 @@ def run_server_extract_stage(conn, tid: str, strategies: list[str], symbols: lis
                 "net_fixed_sum": round(float(df["net_fixed"].sum()), 4) if len(df) else 0.0,
                 "net_be_sum": round(float(df["net_be_trail"].sum()), 4) if len(df) else 0.0,
                 "net_step_sum": round(float(df["net_stepped_tp"].sum()), 4) if len(df) else 0.0,
+                "data_hash": data_hash,
             }
             rhash = ft20.canonical_hash(sig)
             dur_ms = int((time.time() - jt0) * 1000)
@@ -326,6 +360,16 @@ def wait_for_tournament_done(conn, tid: str, timeout_sec: int = 21600) -> dict:
             raise RuntimeError(f"Tournament {tid} has {failed} permanently failed jobs: {counts}")
 
         if state == "done":
+            with conn.cursor() as cur:
+                cur.execute("SELECT data_hash, eval_spec_json FROM arena_tournaments WHERE tournament_id=%s", (tid,))
+                meta = cur.fetchone()
+            expected_hash = meta[0] if meta else None
+            eval_spec = meta[1] if meta else None
+            if isinstance(eval_spec, str):
+                eval_spec = json.loads(eval_spec)
+            ready, reason = extract_stage_ready(conn, tid, eval_spec, expected_hash)
+            if not ready:
+                raise RuntimeError(f"Tournament {tid} finished without complete matching extract data: {reason}")
             return {"state": state, "result_path": res_path, "counts": counts}
 
         if (time.time() - last_log) >= 30.0:
@@ -635,6 +679,8 @@ def evaluate_rolling_and_compare(
         "verdict": verdict,
         "combos_evaluated": len(records),
         "no_incumbent": not has_incumbent(active_winner),
+        "selection_trades_total": int(sum(int((r.get("selection") or {}).get("trades") or 0) for r in records)),
+        "check_trades_total": int(sum(int((r.get("check") or {}).get("trades") or 0) for r in records)),
     }
 
 
@@ -672,6 +718,7 @@ def main():
     started_bp = now_bp()
     today_tag = datetime.datetime.now(BUDAPEST_TZ).strftime("%Y%m%d")
     ts_tag = datetime.datetime.now(BUDAPEST_TZ).strftime("%Y%m%d_%H%M%S")
+    prev_initial = {}
     if args.initial:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         prev_initial = {}
@@ -680,10 +727,20 @@ def main():
                 prev_initial = json.loads(INITIAL_STATE_PATH.read_text(encoding="utf-8"))
             except Exception:
                 prev_initial = {}
-        if prev_initial.get("status") == "ok" and WINNER_PATH.exists():
-            print("[initial] Initial Arena test already succeeded; not repeating.", flush=True)
-            return
-        tid = str(prev_initial.get("tournament_id") or "initial_arena")
+        if prev_initial.get("status") == "ok" and WINNER_PATH.exists() and not prev_initial.get("pending_initial"):
+            # A restored winner file alone is not proof that this machine finished the initial test.
+            winner_now = {}
+            try:
+                winner_now = json.loads(WINNER_PATH.read_text(encoding="utf-8"))
+            except Exception:
+                winner_now = {}
+            if winner_now.get("tournament_id") == prev_initial.get("tournament_id") or prev_initial.get("winner"):
+                print("[initial] Initial Arena test already succeeded; not repeating.", flush=True)
+                return
+        if prev_initial.get("status") in {"no_candidate", "failed"}:
+            tid = f"initial_arena_{ts_tag}"
+        else:
+            tid = str(prev_initial.get("tournament_id") or "initial_arena")
     else:
         tid = f"weekly_smoke_{ts_tag}" if args.smoke else f"weekly_{today_tag}"
 
@@ -696,6 +753,9 @@ def main():
             atomic_write_json(latest_summary, obj)
 
     active_winner = json.loads(WINNER_PATH.read_text(encoding="utf-8")) if WINNER_PATH.exists() else {}
+    if args.initial:
+        # First-winner selection ignores any restored or shipped winner file.
+        active_winner = {"pending_initial": True}
 
     base_summary = {
         "status": "running",
@@ -761,6 +821,7 @@ def main():
 
         # Connect DB & ensure unique tournament_id
         conn, host = connect_db(load_db_env())
+        ensure_registry_schema(conn)
         resume_existing = False
         with conn.cursor() as cur:
             cur.execute("SELECT state FROM arena_tournaments WHERE tournament_id=%s", (tid,))
@@ -769,9 +830,13 @@ def main():
                 if args.initial and str(row[0]) != "done":
                     resume_existing = True
                     print(f"[initial] Resuming unfinished tournament {tid} (state={row[0]}).", flush=True)
-                elif args.initial and str(row[0]) == "done":
+                elif args.initial and str(row[0]) == "done" and prev_initial.get("status") not in {"no_candidate", "failed"}:
                     print(f"[initial] Tournament {tid} already finished; evaluating saved results.", flush=True)
                     resume_existing = True
+                elif args.initial:
+                    tid = f"initial_arena_{ts_tag}"
+                    base_summary["tournament_id"] = tid
+                    print(f"[initial] Starting a new tournament {tid} after the previous attempt did not select a winner.", flush=True)
                 else:
                     tid = f"weekly_{ts_tag}"
                     base_summary["tournament_id"] = tid
@@ -821,6 +886,7 @@ def main():
             "models": models,
             "exit_modes": exit_modes,
             "folds": folds,
+            "symbols": symbols,
         }
         if not resume_existing:
             reg_cmd = [
@@ -835,11 +901,14 @@ def main():
             if reg.returncode != 0:
                 raise RuntimeError(f"arena_registry register failed: {reg.stderr or reg.stdout}")
             print(reg.stdout.strip(), flush=True)
-
-            # Step 3: Run server extract into ft20_jobs + ft20_extract_blobs
-            run_server_extract_stage(conn, tid, strategies, symbols)
         else:
-            print(f"[initial] Skipping re-register/extract for resumable tournament {tid}.", flush=True)
+            print(f"[initial] Resuming tournament {tid}; unfinished extract jobs will be completed.", flush=True)
+
+        # Step 3: Register every extract job, then finish any that are still missing.
+        run_server_extract_stage(conn, tid, strategies, symbols)
+        ready, reason = extract_stage_ready(conn, tid, eval_spec, compute_market_data_hash(DATA_DIR))
+        if not ready:
+            raise RuntimeError(f"Extract stage incomplete after coordinator run: {reason}")
 
         # Step 4: Wait for orchestrator + auto-workers to finish eval & aggregation
         wait_info = wait_for_tournament_done(conn, tid)
@@ -848,6 +917,9 @@ def main():
         # Step 5: Evaluate rolling windows & strict no-cherry-picking winner rule
         ineligible = load_ineligible_combos()
         ev = evaluate_rolling_and_compare(conn, tid, data_end_ms, active_winner, ineligible)
+        trade_total = int(ev.get("selection_trades_total") or 0) + int(ev.get("check_trades_total") or 0)
+        if int(ev.get("combos_evaluated") or 0) > 0 and trade_total == 0:
+            raise RuntimeError("Evaluation produced zero trades everywhere; refusing to accept an empty Arena result")
 
         base_summary.update({
             "windows": ev["windows"],
@@ -896,14 +968,29 @@ def main():
                     confirm_old_off = bool(json.loads(mode_state.read_text(encoding="utf-8")).get("confirm_old_off"))
                 except Exception:
                     confirm_old_off = False
+            mode_name = ""
+            if mode_state.exists():
+                try:
+                    mode_name = str(json.loads(mode_state.read_text(encoding="utf-8")).get("mode") or "")
+                except Exception:
+                    mode_name = ""
+            allow_start = bool(confirm_old_off or mode_name == "local_demo")
             sw = switcher.execute_safe_switch(
                 candidate_winner=cand_payload,
                 winner_path=WINNER_PATH,
                 config_path=mode_cfg,
                 no_sync=True,
                 restart_service=False,
-                start_if_stopped=bool(confirm_old_off and (args.initial or not has_incumbent(active_winner))),
+                start_if_stopped=bool(allow_start and (args.initial or not has_incumbent(active_winner))),
             )
+            if sw.get("switched") and mode_name == "live" and allow_start:
+                try:
+                    import trading_mode as tm  # type: ignore
+                    data = tm.load_mode()
+                    data["live_started_once"] = True
+                    tm.save_mode(data)
+                except Exception:
+                    pass
             base_summary["previous_winner"] = sw["previous_winner"]
             base_summary["new_winner"] = sw["new_winner"]
             base_summary["switched"] = sw["switched"]
@@ -926,7 +1013,7 @@ def main():
             base_summary["cleanup"] = cleanup_old_weekly_intermediates(conn)
 
         if args.initial:
-            if ev["verdict"] == "initial_winner" and base_summary.get("switched"):
+            if ev["verdict"] == "initial_winner" and (base_summary.get("switched") or args.no_auto_switch):
                 atomic_write_json(INITIAL_STATE_PATH, {
                     "status": "ok",
                     "tournament_id": tid,

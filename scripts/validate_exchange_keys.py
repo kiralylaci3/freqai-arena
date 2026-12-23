@@ -98,6 +98,8 @@ def mock_signed(mock: dict, base: str, path: str, key: str, secret: str) -> tupl
     if acc.get("ip_restricted") and mock.get("request_ip_allowed") is False:
         return 401, {"code": -2015, "msg": "Invalid API-key, IP, or permissions for action.", "ip_restricted": True}
     if path.endswith("/account/apiRestrictions") or path.endswith("/apiRestrictions"):
+        if acc.get("restrictions_fail"):
+            return 500, {"msg": "restrictions unavailable"}
         return 200, {
             "ipRestrict": bool(acc.get("ip_restricted")),
             "enableWithdrawals": bool(acc.get("withdraw")),
@@ -108,10 +110,11 @@ def mock_signed(mock: dict, base: str, path: str, key: str, secret: str) -> tupl
         if not acc.get("futures", True):
             return 401, {"code": -2015, "msg": "Futures permission missing."}
         usdc = float(acc.get("futures_usdc", 0.0))
+        assets = acc.get("assets") or [{"asset": "USDC", "walletBalance": str(usdc), "availableBalance": str(usdc)}]
         return 200, {
             "canTrade": True,
-            "assets": [{"asset": "USDC", "walletBalance": str(usdc), "availableBalance": str(usdc)}],
-            "totalWalletBalance": str(usdc),
+            "assets": assets,
+            "totalWalletBalance": str(acc.get("totalWalletBalance", usdc)),
         }
     if path.endswith("/exchangeInfo"):
         symbols = []
@@ -209,6 +212,16 @@ def validate_keys(mode: str, key: str, secret: str) -> dict[str, Any]:
 
     restrictions = {}
     rst, rbody = signed_get(sapi, "/sapi/v1/account/apiRestrictions", key, secret)
+    if mode == "live" and (rst != 200 or not isinstance(rbody, dict)):
+        return {
+            "ok": False,
+            "reason": "restrictions_unavailable",
+            "message": (
+                "Could not read this live API key's permissions. The key is refused until "
+                "/sapi/v1/account/apiRestrictions succeeds. Check the key, IP whitelist, and permissions, then re-enter it."
+            ),
+            "public_ip": ip,
+        }
     if rst == 200 and isinstance(rbody, dict):
         restrictions = rbody
         if mode == "live" and rbody.get("enableWithdrawals"):
@@ -235,8 +248,6 @@ def validate_keys(mode: str, key: str, secret: str) -> dict[str, Any]:
             if str(asset.get("asset")) == "USDC":
                 usdc = float(asset.get("availableBalance") or asset.get("walletBalance") or 0.0)
                 break
-        if usdc <= 0:
-            usdc = float(body.get("availableBalance") or body.get("totalWalletBalance") or 0.0)
 
     return {
         "ok": True,
@@ -283,6 +294,15 @@ def futures_min_notionals(mode: str) -> dict[str, float]:
     return out
 
 
+def to_freqtrade_pair(symbol: str) -> str:
+    raw = str(symbol or "").strip()
+    if "/" in raw:
+        return raw
+    if raw.endswith("USDC"):
+        return f"{raw[:-4]}/USDC:USDC"
+    return raw
+
+
 def plan_live_pairs(futures_usdc: float, mode: str = "live") -> dict[str, Any]:
     mins = futures_min_notionals(mode)
     arena = [
@@ -318,14 +338,16 @@ def plan_live_pairs(futures_usdc: float, mode: str = "live") -> dict[str, Any]:
             "max_open_trades": 0,
         }
 
-    # Choose the largest slot count up to 5 that still lets at least one pair meet min notional.
+    # Choose the largest slot count up to the shared default that still lets at least one pair meet min notional.
     chosen_pairs: list[str] = []
+    chosen_symbols: list[str] = []
     chosen_slots = 0
-    for slots in range(5, 0, -1):
+    for slots in range(4, 0, -1):
         stake = tradable_balance / slots
         pairs = [s for s in arena if stake + 1e-9 >= float(mins.get(s, 5.0))]
         if pairs:
-            chosen_pairs = pairs
+            chosen_symbols = pairs
+            chosen_pairs = [to_freqtrade_pair(s) for s in pairs]
             chosen_slots = slots
             break
     if not chosen_pairs:
@@ -339,7 +361,7 @@ def plan_live_pairs(futures_usdc: float, mode: str = "live") -> dict[str, Any]:
             "pairs": [],
             "max_open_trades": 0,
         }
-    excluded = [s for s in arena if s not in chosen_pairs]
+    excluded = [to_freqtrade_pair(s) for s in arena if s not in chosen_symbols]
     return {
         "ok": True,
         "reason": "ok",
@@ -348,7 +370,7 @@ def plan_live_pairs(futures_usdc: float, mode: str = "live") -> dict[str, Any]:
             f"Using {chosen_slots} max open position(s) and {len(chosen_pairs)} pair(s)."
         ),
         "pairs": chosen_pairs,
-        "excluded": excluded,
+        "excluded": [to_freqtrade_pair(s) for s in excluded],
         "max_open_trades": chosen_slots,
         "futures_usdc": futures_usdc,
     }

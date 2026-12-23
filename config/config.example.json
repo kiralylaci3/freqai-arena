@@ -2,7 +2,7 @@
   "$schema": "https://schema.freqtrade.io/schema.json",
   "trading_mode": "futures",
   "margin_mode": "isolated",
-  "max_open_trades": 5,
+  "max_open_trades": 4,
   "stake_currency": "USDC",
   "stake_amount": "unlimited",
   "tradable_balance_ratio": 0.97,
@@ -204,11 +204,11 @@
     "listen_port": 8080,
     "verbosity": "error",
     "enable_openapi": false,
-    "jwt_secret_key": "<JWT_SECRET_KEY>",
-    "ws_token": "<WS_TOKEN>",
+    "jwt_secret_key": "example_jwt_secret_key_not_for_production_use",
+    "ws_token": "example_ws_token_not_for_production",
     "CORS_origins": [],
-    "username": "<USERNAME>",
-    "password": "<PASSWORD>"
+    "username": "freqtrader",
+    "password": "example_password_not_for_production"
   },
   "bot_name": "freqtrade-arena-futures",
   "initial_state": "running",
@@ -216,5 +216,5 @@
   "internals": {
     "process_throttle_secs": 3
   },
-  "db_url": "<DB_URL>"
+  "db_url": "sqlite:///user_data/tradesv3.arena_binance_demo.sqlite"
 }

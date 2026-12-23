@@ -14,10 +14,9 @@ A **FreqAI Arena** egy saját kriptós tesztrendszer és kereskedőbot-csomag **
 - Az első indításkor a gép **friss, teljes Aréna-tesztet** futtat, és csak **ennek a tesztnek a győztesét** indítja. A repóban lévő korábbi győztes nem kap előnyt.
 - A kiválasztott győztest a **8080-as porton** futtatja a választott mód botja (**Local demo**, **Binance demo** vagy **LIVE**):
   - Stratégia: generikus `GrokArenaFuturesGenericV1` (dinamikusan tölti az `active_winner_futures.json` alapján mind a 12 saját stratégia × 6 AI-modell × 3 kilépés bármelyikét)
-  - AI-szűrő: **CatBoost** (belépési küszöb: `0.60`)
-  - Kilépés: `be_trail` (3 másodpercenkénti ellenőrzés, legfeljebb 72 órás tartás)
-- **Automatikus heti Aréna-újrateszt (`freqtrade-arena-weekly.timer`, minden vasárnap 23:00):** 330 napos kiválasztási + legutóbbi 90 napos ellenőrző ablakon újraversenyezteti mind a 12 stratégiát (elosztva a LAN/Tailscale gépeken). Győztest csak a kódolt szabályok teljesülése esetén vált (és csak a demo boton); hibás vagy félbeszakadt teszt megtartja az aktuális győztest; váltáskor a nyitott pozíciókat nem zárja le erőszakkal, hiba esetén automatikusan visszaáll (rollback).
-  - Pénzkezelés: 1× tőkeáttétel (Long + Short, isolated), 20 top USDC Futures pár, az egyenleg 97%-a, legfeljebb 5 nyitott pozíció.
+  - AI-szűrő és kilépés: a friss teszt győztese választja ki a 6 modell és a 3 kilépés közül; a kilépés 3 másodpercenként ellenőriz, legfeljebb 72 órás tartással.
+- **Automatikus heti Aréna-újrateszt (`freqtrade-arena-weekly.timer`, minden vasárnap 23:00):** 330 napos kiválasztási + legutóbbi 90 napos ellenőrző ablakon újraversenyezteti mind a 12 stratégiát. A friss piaci adatot csak a koordinátor gép olvassa; a távoli Windows és Linux workerek a kiértékelést gyorsítják, de extract munkát nem kapnak. Győztest csak a kódolt szabályok teljesülése esetén vált, a választott módban (**Local demo**, **Binance demo** vagy **LIVE**). Hibás vagy félbeszakadt teszt megtartja az aktuális győztest; váltáskor a nyitott pozíciókat nem zárja le erőszakkal, hiba esetén automatikusan visszaáll (rollback).
+  - Pénzkezelés: 1× tőkeáttétel (Long + Short, isolated), 20 top USDC Futures pár, az egyenleg 97%-a, legfeljebb 4 nyitott pozíció (egyenként 24,25%).
 - Az első kérdés: **Trade on a demo account?** Alapértelmezés: igen. Ha nem, **LIVE** kereskedés következik, `LIVE` begépelésével. Egyszerre csak egy mód botja futhat.
 - **A szerver egyedül is mindent elvégez** (kereskedés, adatbázis, koordinálás, tesztek, havi AI-újratanítás, automatikus indulás újraindítás után). A helyi hálózaton lévő Windows és Linux gépek csak gyorsítják a teszteket, de sosem kötelezőek.
 
@@ -210,10 +209,9 @@ Ha hasznosnak találod a projektet, az alábbi nyilvános címeken önkéntesen 
 - On first start the machine runs a **fresh full Arena test** and starts trading only with **that test's winner**. The winner shipped in the repo gets no preference.
 - The selected winner runs on port **8080** in the chosen mode (**Local demo**, **Binance demo**, or **LIVE**):
   - Strategy: generic `GrokArenaFuturesGenericV1` (dynamically loads any of the 12 own strategies × 6 AI models × 3 exit modes from `active_winner_futures.json`)
-  - AI filter: **CatBoost** (entry threshold: `0.60`)
-  - Exit: `be_trail` (3-second exit check interval, 72-hour max hold)
-- **Automatic weekly Arena retest (`freqtrade-arena-weekly.timer`, every Sunday 23:00):** re-evaluates all 12 strategies across a rolling 330-day selection window + latest 90-day check window (distributed across LAN/Tailscale machines). Replaces the winner only when the coded rules are met (demo bot only); a failed or incomplete run keeps the current winner; open positions are never force-closed on a switch, and any health failure triggers automatic rollback.
-  - Position sizing: 1× leverage (Long + Short, isolated), top 20 USDC Futures pairs, 97% of USDC balance, max 5 open trades.
+  - AI filter and exit: chosen by the fresh test winner from the 6 models and 3 exits; exits are checked every 3 seconds, with a 72-hour max hold.
+- **Automatic weekly Arena retest (`freqtrade-arena-weekly.timer`, every Sunday 23:00):** re-evaluates all 12 strategies across a rolling 330-day selection window + latest 90-day check window. Fresh market data is read only on the coordinator machine. Remote Windows and Linux workers may speed up evaluation, but they do not receive extract jobs. Replaces the winner only when the coded rules are met, in the chosen mode (**Local demo**, **Binance demo**, or **LIVE**). A failed or incomplete run keeps the current winner; open positions are never force-closed on a switch, and any health failure triggers automatic rollback.
+  - Position sizing: 1× leverage (Long + Short, isolated), top 20 USDC Futures pairs, 97% of USDC balance, max 4 open trades (24.25% each).
 - The first question is **Trade on a demo account?** (default yes). Answering no starts the LIVE path, which requires typing `LIVE` exactly. Only one mode's bot may run at a time.
 - **The server always works on its own** (trading, database, job coordination, tests, monthly AI retraining, automatic startup after reboot). Additional Windows and Linux machines on your LAN/Tailscale only speed up tests and are never required.
 

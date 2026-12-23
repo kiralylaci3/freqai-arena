@@ -350,6 +350,16 @@ if [[ "$CHANGE_MODE" -eq 1 && -f "$STATE_DIR/.installed" ]]; then
     if [[ -f "$FREQTRADE_DIR/arena/active_winner_futures.json" ]]; then
       if [[ "$TRADING_MODE" == "local_demo" || "$CONFIRM_OLD_OFF" -eq 1 ]]; then
         systemctl --user enable --now freqtrade-arena.service
+        if [[ "$TRADING_MODE" == "live" ]]; then
+          "$FREQTRADE_DIR/.venv/bin/python" - <<PY
+import json, os, pathlib
+p = pathlib.Path("$STATE_DIR") / "trading_mode.json"
+data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+data["mode"] = "live"
+data["live_started_once"] = True
+p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+PY
+        fi
         echo "[OK]   Bot restarted in mode $TRADING_MODE."
       else
         echo "[WARN] Bot left stopped because old server shutdown was not confirmed."
@@ -521,10 +531,15 @@ if [[ -x "$FREQTRADE_DIR/.venv/bin/python" ]]; then
   OPEN_N="$("$FREQTRADE_DIR/.venv/bin/python" "$REPO_DIR/scripts/trading_mode.py" open-trades | "$FREQTRADE_DIR/.venv/bin/python" -c 'import json,sys; d=json.load(sys.stdin); print(sum(int(v) for v in (d.get("all") or {}).values()))' 2>/dev/null || echo 0)"
 fi
 if [[ "${OPEN_N:-0}" -gt 0 ]]; then
-  echo "[INFO] Restored database has $OPEN_N open position(s). Starting the bot in exit-only mode during the Arena test."
+  echo "[INFO] Restored database has $OPEN_N open position(s). New entries stay blocked during the Arena test."
   touch "$STATE_DIR/block_new_entries"
-  if [[ "$SKIP_SYSTEMD" -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
-    systemctl --user enable --now freqtrade-arena.service || true
+  if [[ "$TRADING_MODE" == "local_demo" || "$CONFIRM_OLD_OFF" -eq 1 ]]; then
+    echo "[INFO] Starting the bot in exit-only mode so restored positions keep their own exit rules."
+    if [[ "$SKIP_SYSTEMD" -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+      systemctl --user enable --now freqtrade-arena.service || true
+    fi
+  else
+    echo "[WARN] The bot was not started because YES was not confirmed. Open positions are not managed until YES is typed."
   fi
 fi
 
@@ -565,16 +580,21 @@ if [[ "$SKIP_SYSTEMD" -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && system
   if [[ "$START_BOT" -eq 1 ]]; then
     systemctl --user enable --now freqtrade-arena.service
     if [[ "$TRADING_MODE" == "live" ]]; then
-      "$FREQTRADE_DIR/.venv/bin/python" "$REPO_DIR/scripts/trading_mode.py" set --mode live --live-started-once --dry-run-wallet "$DRY_RUN_WALLET" || true
+      "$FREQTRADE_DIR/.venv/bin/python" - <<PY
+import json, os, pathlib
+p = pathlib.Path(os.environ.get("STATE_DIR", str(pathlib.Path.home() / ".local/share/freqai-arena"))) / "trading_mode.json"
+data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+data["mode"] = "live"
+data["live_started_once"] = True
+p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+PY
     fi
     echo "[OK]   Bot enabled and started in mode $TRADING_MODE (freqtrade-arena.service on port 8080)."
   else
+    systemctl --user disable --now freqtrade-arena.service 2>/dev/null || true
     if [[ "${OPEN_N:-0}" -gt 0 && "$READY_TO_TRADE" -eq 1 ]]; then
-      echo "[WARN] New entries stay blocked until YES is confirmed. Open positions are still managed."
+      echo "[WARN] New entries stay blocked and the bot stays stopped until YES is confirmed."
       touch "$STATE_DIR/block_new_entries"
-      systemctl --user enable --now freqtrade-arena.service || true
-    else
-      systemctl --user disable --now freqtrade-arena.service 2>/dev/null || true
     fi
     if [[ "$READY_TO_TRADE" -eq 0 ]]; then
       echo "[WARN] Bot was NOT started because the initial Arena test has not selected a winner."

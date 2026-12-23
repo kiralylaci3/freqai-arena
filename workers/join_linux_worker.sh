@@ -105,10 +105,17 @@ elif [[ ! -f "$WORKER_DIR/arena_db.env" ]]; then
   read -rs -p "Database password (ARENA_DB_PASS from server): " DB_PASS; echo
 fi
 
+# Always refresh the worker program so an already joined machine gets extract-job protection.
+mkdir -p "$WORKER_DIR/futures_top20/data" "$WORKER_DIR/code_cache"
+cp "$REPO_DIR/arena/arena_auto_worker.py" "$WORKER_DIR/arena_auto_worker.py"
+cp "$REPO_DIR/arena/arena_data_guard.py" "$WORKER_DIR/arena_data_guard.py"
+chmod +x "$WORKER_DIR/arena_auto_worker.py"
+
 # 2. Copy worker scripts & configure arena_db.env
 if ! step_done "files_configured" || [[ ! -f "$WORKER_DIR/arena_db.env" ]]; then
   mkdir -p "$WORKER_DIR/futures_top20/data" "$WORKER_DIR/code_cache"
   cp "$REPO_DIR/arena/arena_auto_worker.py" "$WORKER_DIR/arena_auto_worker.py"
+  cp "$REPO_DIR/arena/arena_data_guard.py" "$WORKER_DIR/arena_data_guard.py"
   cp "$REPO_DIR/workers/arena_worker_supervisor.py" "$WORKER_DIR/arena_worker_supervisor.py"
   cp "$REPO_DIR/arena/train_ft20_winner.py" "$WORKER_DIR/train_ft20_winner.py"
   cp "$REPO_DIR/arena/futures_top20/ft20_core.py" "$WORKER_DIR/futures_top20/ft20_core.py"

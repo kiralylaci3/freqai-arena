@@ -108,13 +108,22 @@ def demo_ccxt_urls() -> dict:
     }
 
 
+def to_freqtrade_pair(symbol: str) -> str:
+    raw = str(symbol or "").strip()
+    if "/" in raw:
+        return raw
+    if raw.endswith("USDC"):
+        return f"{raw[:-4]}/USDC:USDC"
+    return raw
+
+
 def base_futures_config(mode: str, dry_run_wallet: float, pairs: list[str], max_open_trades: int) -> dict:
     dry = mode == "local_demo"
     exchange: dict = {
         "name": "binance",
         "key": "",
         "secret": "",
-        "pair_whitelist": pairs,
+        "pair_whitelist": [to_freqtrade_pair(p) for p in pairs],
         "pair_blacklist": [],
     }
     if mode in ("local_demo", "binance_demo"):
@@ -169,7 +178,7 @@ def write_mode_config(
     mode: str,
     dry_run_wallet: float = 5000.0,
     pairs: list[str] | None = None,
-    max_open_trades: int = 5,
+    max_open_trades: int = 4,
     api_password: str | None = None,
     jwt_secret: str | None = None,
     ws_token: str | None = None,
@@ -235,7 +244,7 @@ def main() -> int:
     if args.cmd == "write-config":
         pairs = json.loads(args.pairs_json) if args.pairs_json else None
         if pairs:
-            pairs = [p if "/" in p else f"{p.replace('USDC','')}/USDC:USDC" for p in pairs]
+            pairs = [to_freqtrade_pair(p) for p in pairs]
         path = write_mode_config(args.mode, args.dry_run_wallet, pairs, args.max_open_trades)
         print(str(path))
         return 0

@@ -102,7 +102,8 @@ def prompt_keys(mode: str) -> tuple[str, str]:
                     screen("Excluded pairs that cannot meet the minimum order value: " + ", ".join(plan["excluded"]))
                 if not plan.get("ok"):
                     screen("[FAIL] " + plan["message"])
-                    continue
+                    screen("The API key was accepted. Add USDC to the Futures wallet, then start again. The key will not be requested again unless validation fails.")
+                    raise SystemExit(2)
                 result["live_plan"] = plan
             screen("[OK]   " + result["message"])
             prompt_keys.last_result = result  # type: ignore[attr-defined]
@@ -172,12 +173,12 @@ def apply_mode(choice: dict) -> None:
     mode = choice["mode"]
     wallet = float(choice.get("dry_run_wallet") or 5000.0)
     pairs = None
-    slots = 5
+    slots = 4
     if mode == "live":
         plan = choice.get("live_plan") or {}
         if plan.get("pairs"):
             pairs = plan["pairs"]
-        slots = int(plan.get("max_open_trades") or 5)
+        slots = int(plan.get("max_open_trades") or 4)
         write_secret(SECRETS_DIR / "binance_live.env", choice["key"], choice["secret"], live=True)
     elif mode == "binance_demo":
         write_secret(SECRETS_DIR / "binance_demo.env", choice["key"], choice["secret"], live=False)

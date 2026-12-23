@@ -89,9 +89,9 @@ SLIP_RT_PCT = 0.060       # 0.030% slippage per side (explicit assumption)
 BASE_COST_RT_PCT = FEE_DEMO_RT_PCT + SLIP_RT_PCT  # 0.150% RT
 LIVE_COST_RT_PCT = FEE_LIVE_RT_PCT + SLIP_RT_PCT  # 0.140% RT
 
-MAX_OPEN = 5
+MAX_OPEN = 4
 EQUITY_UTIL = 0.97
-POS_FRAC = EQUITY_UTIL / MAX_OPEN  # 0.194
+POS_FRAC = EQUITY_UTIL / MAX_OPEN  # 0.2425
 THR_GRID = [0.45, 0.50, 0.55, 0.60]
 
 def ts_ms(y: int, mo: int, d: int, h: int = 0) -> int:

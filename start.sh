@@ -43,7 +43,15 @@ relaunch_in_terminal() {
   elif command -v x-terminal-emulator >/dev/null 2>&1; then
     exec x-terminal-emulator -e bash -lc "$cmd"
   else
-    echo "[FAIL] No terminal emulator found. Open a terminal in $REPO_DIR and run: ./start.sh"
+    msg="No terminal emulator found. Open a terminal in $REPO_DIR and run: ./start.sh"
+    echo "[FAIL] $msg"
+    if command -v zenity >/dev/null 2>&1; then
+      zenity --error --title="FreqAI Arena" --text="$msg" || true
+    elif command -v notify-send >/dev/null 2>&1; then
+      notify-send "FreqAI Arena" "$msg" || true
+    elif command -v xmessage >/dev/null 2>&1; then
+      xmessage -center "$msg" || true
+    fi
     exit 1
   fi
 }
@@ -95,6 +103,13 @@ fi
 if [[ -f "$STATE_DIR/initial_arena.json" ]]; then
   INIT_STATUS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$STATE_DIR/initial_arena.json" 2>/dev/null || true)"
   if [[ "$INIT_STATUS" != "ok" ]]; then
+    NEED_INSTALL=1
+  fi
+fi
+if [[ -f "$STATE_DIR/trading_mode.json" ]]; then
+  MODE_NOW="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("mode",""))' "$STATE_DIR/trading_mode.json" 2>/dev/null || true)"
+  YES_NOW="$(python3 -c 'import json,sys; print(1 if json.load(open(sys.argv[1])).get("confirm_old_off") else 0)' "$STATE_DIR/trading_mode.json" 2>/dev/null || echo 0)"
+  if [[ "$MODE_NOW" != "local_demo" && "$YES_NOW" != "1" ]]; then
     NEED_INSTALL=1
   fi
 fi

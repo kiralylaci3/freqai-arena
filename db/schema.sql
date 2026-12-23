@@ -70,6 +70,8 @@ CREATE TABLE public.arena_tournaments (
     eval_spec_json jsonb,
     result_path text,
     completed_at timestamp with time zone,
+    data_hash text,
+    expected_extract_jobs integer,
     CONSTRAINT arena_tournaments_xgb_pin_os_check CHECK ((xgb_pin_os = ANY (ARRAY['windows'::text, 'linux'::text])))
 );
 

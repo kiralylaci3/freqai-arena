@@ -30,6 +30,8 @@ import pandas as pd
 import psycopg2
 import psycopg2.extras
 
+from arena_data_guard import compute_market_data_hash, is_coordinator_worker
+
 # Limit BLAS/OMP threads per worker process so each worker uses 1 core cleanly
 for _env_var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
     os.environ.setdefault(_env_var, "1")
@@ -289,7 +291,9 @@ def update_worker_heartbeat(conn, worker_id: str, os_family: str, status: str, t
         pass
 
 
-def claim_next_job(conn, worker_id: str, worker_os: str):
+def claim_next_job(conn, worker_id: str, worker_os: str, coordinator: bool | None = None):
+    if coordinator is None:
+        coordinator = is_coordinator_worker()
     with conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute("""
             UPDATE ft20_jobs j
@@ -302,10 +306,14 @@ def claim_next_job(conn, worker_id: str, worker_os: str):
         """)
         cur.execute("""
             WITH next_job AS (
-                SELECT j.tournament_id, j.job_id, t.code_set, t.code_hash, t.xgb_pin_os, t.lease_sec
+                SELECT j.tournament_id, j.job_id, t.code_set, t.code_hash, t.xgb_pin_os, t.lease_sec, t.data_hash
                 FROM ft20_jobs j
                 JOIN arena_tournaments t ON t.tournament_id = j.tournament_id
                 WHERE j.status = 'pending'
+                  AND (
+                      j.stage != 'extract'
+                      OR %s
+                  )
                   AND (
                       j.stage != 'eval'
                       OR COALESCE(j.payload_json::jsonb->>'model_id', '') != 'xgboost'
@@ -326,8 +334,8 @@ def claim_next_job(conn, worker_id: str, worker_os: str):
             FROM next_job nj
             WHERE j.tournament_id = nj.tournament_id AND j.job_id = nj.job_id
             RETURNING j.tournament_id, j.job_id, j.stage, j.payload_json, j.attempt,
-                      nj.code_set, nj.code_hash, nj.xgb_pin_os, nj.lease_sec
-        """, (worker_os, worker_id))
+                      nj.code_set, nj.code_hash, nj.xgb_pin_os, nj.lease_sec, nj.data_hash
+        """, (coordinator, worker_os, worker_id))
         row = cur.fetchone()
         return dict(row) if row else None
 
@@ -348,6 +356,12 @@ def execute_job(conn, job: dict, bundle: dict, data_dir: pathlib.Path, caches: d
 
     ft20 = bundle["ft20"]
     if stage == "extract":
+        if not is_coordinator_worker():
+            raise RuntimeError("Extract jobs run only on the coordinator machine that owns the fresh market data")
+        expected_hash = str(job.get("data_hash") or "")
+        local_hash = compute_market_data_hash(data_dir)
+        if expected_hash and local_hash != expected_hash:
+            raise RuntimeError("Coordinator market data hash does not match the tournament data hash")
         if "feat_by_sym" not in caches:
             feat_all = pd.read_parquet(data_dir / "features_1h.parquet")
             caches["feat_by_sym"] = {
@@ -370,8 +384,9 @@ def execute_job(conn, job: dict, bundle: dict, data_dir: pathlib.Path, caches: d
         }
         if "net_pub" in df.columns:
             sig["net_pub_sum"] = round(float(df["net_pub"].sum()), 4) if len(df) else 0.0
+        sig["data_hash"] = local_hash
         rhash = ft20.canonical_hash(sig)
-        return {"type": "extract", "sid": sid, "sym": sym, "rows": len(df), "pbytes": pbytes, "rhash": rhash, "rjson": json.dumps(sig)}
+        return {"type": "extract", "sid": sid, "sym": sym, "rows": len(df), "pbytes": pbytes, "rhash": rhash, "rjson": json.dumps(sig), "data_hash": local_hash}
 
     elif stage == "eval":
         sid = payload["strategy_id"]
@@ -439,7 +454,7 @@ def run_daemon(worker_id: str, data_dir: pathlib.Path, cache_dir: pathlib.Path, 
                 continue
 
         try:
-            job = claim_next_job(conn, worker_id, worker_os)
+            job = claim_next_job(conn, worker_id, worker_os, coordinator=is_coordinator_worker())
         except Exception:
             try:
                 conn.close()

@@ -33,6 +33,7 @@ for p in (str(ARENA_DIR), str(FT20_DIR)):
         sys.path.insert(0, p)
 
 from arena_registry import load_db_env, connect_db, ensure_registry_schema
+from arena_data_guard import extract_stage_ready, reject_stale_extracts
 import ft20_core as ft20
 
 RUNNING = True
@@ -260,7 +261,7 @@ def run_orchestrator(poll_sec: float = 3.0):
                 """)
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                 cur.execute("""
-                    SELECT tournament_id, code_set, xgb_pin_os, state, eval_spec_json
+                    SELECT tournament_id, code_set, xgb_pin_os, state, eval_spec_json, data_hash
                     FROM arena_tournaments
                     WHERE state != 'done'
                     ORDER BY priority ASC, created_at ASC
@@ -286,13 +287,18 @@ def run_orchestrator(poll_sec: float = 3.0):
                 ev_total = sum(ev.values())
                 ev_done = ev.get("done", 0)
 
-                # Step 1: auto-enqueue eval when extract is 100% done and eval_spec_json is provided
-                if ext_total > 0 and ext_done == ext_total and ev_total == 0 and t["eval_spec_json"]:
+                # Step 1: auto-enqueue eval only after the expected extract jobs and matching blobs exist
+                if ev_total == 0 and t["eval_spec_json"]:
                     es = t["eval_spec_json"]
                     if isinstance(es, str):
                         es = json.loads(es)
-                    auto_enqueue_eval(conn, tid, es)
-                    continue
+                    expected_hash = t.get("data_hash")
+                    if expected_hash:
+                        reject_stale_extracts(conn, tid, expected_hash)
+                    ready, _reason = extract_stage_ready(conn, tid, es, expected_hash)
+                    if ready:
+                        auto_enqueue_eval(conn, tid, es)
+                        continue
 
                 # Step 2: auto-aggregate when eval is 100% done (and extract is done)
                 if ext_total > 0 and ext_done == ext_total and ev_total > 0 and ev_done == ev_total:

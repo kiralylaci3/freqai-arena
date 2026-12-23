@@ -1,13 +1,30 @@
 {
   "trading_mode": "futures",
   "margin_mode": "isolated",
-  "max_open_trades": 5,
+  "max_open_trades": 4,
   "stake_currency": "USDC",
   "stake_amount": "unlimited",
   "tradable_balance_ratio": 0.97,
+  "fiat_display_currency": "USD",
   "dry_run": false,
   "dry_run_wallet": 5000,
+  "cancel_open_orders_on_exit": false,
   "timeframe": "1h",
+  "entry_pricing": {
+    "price_side": "same",
+    "use_order_book": true,
+    "order_book_top": 1,
+    "price_last_balance": 0.0,
+    "check_depth_of_market": {
+      "enabled": false,
+      "bids_to_ask_delta": 1
+    }
+  },
+  "exit_pricing": {
+    "price_side": "same",
+    "use_order_book": true,
+    "order_book_top": 1
+  },
   "exchange": {
     "name": "binance",
     "key": "",
@@ -53,11 +70,11 @@
     "listen_port": 8080,
     "verbosity": "error",
     "enable_openapi": false,
-    "jwt_secret_key": "<GENERATE_RANDOM_HEX>",
-    "ws_token": "<GENERATE_RANDOM_HEX>",
+    "jwt_secret_key": "example_jwt_secret_key_not_for_production_use",
+    "ws_token": "example_ws_token_not_for_production",
     "CORS_origins": [],
     "username": "freqtrader",
-    "password": "<GENERATE_RANDOM_PASSWORD>"
+    "password": "example_password_not_for_production"
   },
   "bot_name": "FreqAI-Arena-LIVE",
   "db_url": "sqlite:///user_data/tradesv3.arena_live.sqlite",

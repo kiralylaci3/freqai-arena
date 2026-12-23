@@ -10,6 +10,7 @@ Environment=OPENBLAS_NUM_THREADS=1
 Environment=MKL_NUM_THREADS=1
 Environment=NUMEXPR_NUM_THREADS=1
 Environment=PYTHONUNBUFFERED=1
+Environment=FREQAI_COORDINATOR_WORKER=1
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
