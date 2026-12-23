@@ -362,12 +362,14 @@ def execute_job(conn, job: dict, bundle: dict, data_dir: pathlib.Path, caches: d
         local_hash = compute_market_data_hash(data_dir)
         if expected_hash and local_hash != expected_hash:
             raise RuntimeError("Coordinator market data hash does not match the tournament data hash")
-        if "feat_by_sym" not in caches:
+        if caches.get("feat_hash") != local_hash or "feat_by_sym" not in caches:
             feat_all = pd.read_parquet(data_dir / "features_1h.parquet")
             caches["feat_by_sym"] = {
                 s: g.sort_values("close_time").reset_index(drop=True)
                 for s, g in feat_all.groupby("symbol")
             }
+            caches["feat_hash"] = local_hash
+            caches.pop("m1_cache", None)
         sym = payload["symbol"]
         sid = payload["strategy_id"]
         df = ft20.extract_pair_strategy(sym, sid, caches["feat_by_sym"][sym], str(data_dir))

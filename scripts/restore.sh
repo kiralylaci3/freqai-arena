@@ -85,6 +85,24 @@ for f in config_arena_futures.json config_arena_live.json config_arena_local_dem
     echo "[OK]   Restored config: $FREQTRADE_DIR/user_data/$f (0600)"
   fi
 done
+# Re-apply protective order settings after restore so an old backup cannot drop exchange stops.
+RESTORE_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if command -v python3 >/dev/null 2>&1; then
+  FREQTRADE_DIR="$FREQTRADE_DIR" RESTORE_SCRIPT_DIR="$RESTORE_SCRIPT_DIR" python3 - <<'PY'
+import json, os, sys
+from pathlib import Path
+ft = Path(os.environ["FREQTRADE_DIR"])
+sys.path.insert(0, os.environ["RESTORE_SCRIPT_DIR"])
+import trading_mode as tm
+mapping = {
+    "config_arena_local_demo.json": "local_demo",
+    "config_arena_futures.json": "binance_demo",
+    "config_arena_live.json": "live",
+}
+for name, mode in mapping.items():
+    tm.ensure_config_trading_blocks(ft / "user_data" / name, mode)
+PY
+fi
 
 # 3. Restore SQLite trade DBs
 shopt -s nullglob

@@ -139,7 +139,8 @@ def base_futures_config(mode: str, dry_run_wallet: float, pairs: list[str], max_
         exchange["ccxt_async_config"] = dict(exchange["ccxt_config"])
     else:
         exchange["ccxt_config"] = {"enableRateLimit": True, "options": {"defaultType": "future"}}
-        exchange["ccxt_async_config"] = {"enableRateLimit": True}
+        exchange["ccxt_async_config"] = {"enableRateLimit": True, "options": {"defaultType": "future"}}
+    stop_on_exchange = mode != "local_demo"
     return {
         "trading_mode": "futures",
         "margin_mode": "isolated",
@@ -151,6 +152,27 @@ def base_futures_config(mode: str, dry_run_wallet: float, pairs: list[str], max_
         "dry_run_wallet": dry_run_wallet,
         "cancel_open_orders_on_exit": False,
         "timeframe": "1h",
+        "entry_pricing": {
+            "price_side": "same",
+            "use_order_book": True,
+            "order_book_top": 1,
+        },
+        "exit_pricing": {
+            "price_side": "same",
+            "use_order_book": True,
+            "order_book_top": 1,
+        },
+        "order_types": {
+            "entry": "limit",
+            "exit": "limit",
+            "emergency_exit": "market",
+            "force_entry": "market",
+            "force_exit": "market",
+            "stoploss": "market",
+            "stoploss_on_exchange": stop_on_exchange,
+            "stoploss_on_exchange_interval": 60,
+            "stoploss_on_exchange_limit_ratio": 0.99,
+        },
         "exchange": exchange,
         "pairlists": [{"method": "StaticPairList"}],
         "api_server": {
@@ -172,6 +194,22 @@ def base_futures_config(mode: str, dry_run_wallet: float, pairs: list[str], max_
         "internals": {"process_throttle_secs": 3},
         "ft20_winner_path": str(FREQTRADE_DIR / "arena" / "active_winner_futures.json"),
     }
+
+
+def ensure_config_trading_blocks(path: Path, mode: str) -> None:
+    """Keep protective order settings on configs restored or rewritten later."""
+    if not path.exists():
+        return
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    fresh = base_futures_config(mode, float(cfg.get("dry_run_wallet") or 5000.0), (cfg.get("exchange") or {}).get("pair_whitelist") or ARENA_PAIRS, int(cfg.get("max_open_trades") or 4))
+    for key in ("entry_pricing", "exit_pricing", "order_types"):
+        cfg[key] = fresh[key]
+    exchange = cfg.setdefault("exchange", {})
+    exchange["ccxt_async_config"] = fresh["exchange"]["ccxt_async_config"]
+    if "ccxt_config" not in exchange:
+        exchange["ccxt_config"] = fresh["exchange"]["ccxt_config"]
+    path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    os.chmod(path, 0o600)
 
 
 def write_mode_config(

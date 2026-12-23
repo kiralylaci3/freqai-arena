@@ -553,7 +553,15 @@ if [[ "$INITIAL_OK" -eq 0 ]]; then
       echo "[FAIL] Initial Arena test failed, was incomplete, or no candidate qualified."
       echo "       Trading was NOT started and the shipped winner was NOT used."
       echo "       Re-run ./start.sh to resume or retry."
-      systemctl --user disable --now freqtrade-arena.service 2>/dev/null || true
+      if [[ "${OPEN_N:-0}" -gt 0 && ( "$TRADING_MODE" == "local_demo" || "$CONFIRM_OLD_OFF" -eq 1 ) ]]; then
+        touch "$STATE_DIR/block_new_entries"
+        echo "[WARN] Initial Arena test failed. The bot stays running with new entries blocked so restored open positions keep their exit management."
+      else
+        systemctl --user disable --now freqtrade-arena.service 2>/dev/null || true
+        if [[ "${OPEN_N:-0}" -gt 0 ]]; then
+          echo "[WARN] Initial Arena test failed. The bot was not started because YES was not confirmed."
+        fi
+      fi
       exit 1
     fi
     INITIAL_OK=1
@@ -580,7 +588,7 @@ if [[ "$SKIP_SYSTEMD" -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && system
   if [[ "$START_BOT" -eq 1 ]]; then
     systemctl --user enable --now freqtrade-arena.service
     if [[ "$TRADING_MODE" == "live" ]]; then
-      "$FREQTRADE_DIR/.venv/bin/python" - <<PY
+      STATE_DIR="$STATE_DIR" "$FREQTRADE_DIR/.venv/bin/python" - <<PY
 import json, os, pathlib
 p = pathlib.Path(os.environ.get("STATE_DIR", str(pathlib.Path.home() / ".local/share/freqai-arena"))) / "trading_mode.json"
 data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}

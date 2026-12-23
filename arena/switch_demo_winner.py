@@ -78,6 +78,21 @@ def read_api_creds(config_path: pathlib.Path) -> tuple[int, str, str]:
     return port, user, pw
 
 
+def ensure_active_config_order_types(config_path: pathlib.Path) -> None:
+    """Keep exchange stoploss settings when a weekly winner switch reads the active config."""
+    try:
+        import sys
+        scripts = pathlib.Path(__file__).resolve().parent.parent / "scripts"
+        for p in (str(scripts), str(FREQTRADE_DIR)):
+            if p not in sys.path:
+                sys.path.insert(0, p)
+        import trading_mode as tm  # type: ignore
+        mode = tm.load_mode().get("mode") or "binance_demo"
+        tm.ensure_config_trading_blocks(config_path, mode)
+    except Exception:
+        pass
+
+
 def check_bot_health(
     config_path: pathlib.Path,
     expected_strategy_class: str = "GrokArenaFuturesGenericV1",
@@ -188,6 +203,7 @@ def execute_safe_switch(
     if service_name and service_name in FORBIDDEN_SERVICES:
         raise ValueError(f"Refusing to touch forbidden service: {service_name}")
 
+    ensure_active_config_order_types(config_path)
     prev_winner = json.loads(winner_path.read_text(encoding="utf-8")) if winner_path.exists() else {}
     switch_start = time.time()
     result = {
