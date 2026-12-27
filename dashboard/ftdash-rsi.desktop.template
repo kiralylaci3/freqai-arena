@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=FreqAI Arena Score Table
+Comment=Model score table and confirmed manual entry
+Exec=__TERM_CMD__
+X-GNOME-Autostart-enabled=true
