@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Model score + RSI table of the coins watched by the bot, with a confirmed manual entry per coin."""
+"""Model score + RSI table of the coins watched by the bot, with confirmed manual entry and manual close."""
 from __future__ import annotations
 
 import json
@@ -34,7 +34,10 @@ WINNER = FREQTRADE_DIR / "arena" / "active_winner_futures.json"
 BANDS = {"s03_ema_trend_pullback": {1: (45, 65), -1: (35, 55)}}
 HOUR = 3_600_000
 DRY = "--dry" in sys.argv  # clicks work, but no order is sent
-BUTTONS = {"START": "[  START  ]", "CANCEL": "[  CANCEL  ]"}
+# Practice only: if nothing is open, show one made-up open position so the close button can be tried.
+FAKE_OPEN = DRY and os.environ.get("FTDASH_FAKE_OPEN") == "1"
+CLOSE_ICON = "■"
+BUTTONS = {"START": "[  START  ]", "CLOSE": "[  CLOSE  ]", "CANCEL": "[  CANCEL  ]"}
 MOUSE = re.compile(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
 CONFIRM_TIMEOUT_SEC = 30
 DOUBLE_CLICK_GUARD_SEC = 0.7
@@ -42,6 +45,17 @@ DOUBLE_CLICK_GUARD_SEC = 0.7
 
 def num(value, digits):
     return f"{value:.{digits}f}"
+
+
+def px(value):
+    if value is None:
+        return "-"
+    value = float(value)
+    return num(value, 2 if value >= 1000 else 3 if value >= 100 else 4 if value >= 1 else 5 if value >= 0.01 else 7)
+
+
+def signed(value, digits):
+    return ("+" if value >= 0 else "-") + num(abs(value), digits)
 
 
 def resolve_model_path(raw: str) -> Path:
@@ -93,29 +107,56 @@ class Data:
         self.next_candles, self.mkey, self.model = 0, None, None
         self.sid, self.sname, self.thr = "", "unknown", 0.60
         self.slots, self.stake = (0, 0), 0.0
+        self.trades = {}
         self.ask, self.ask_side, self.ask_at, self.busy, self.msg, self.msg_until = None, "", 0.0, False, "", 0.0
+        self.ask_kind, self.ask_trade = "open", None
         self.last_forceenter = None
+        self.last_forceexit = None
 
     def say(self, text, sec=20):
         self.msg, self.msg_until = text, time.time() + sec
 
     def click(self, what):
-        """what: a coin name, a button key or None."""
+        """what: a button key, a (start|close, coin) tuple, or None."""
         if self.busy:
             return
         if what in BUTTONS:
             if not self.ask or time.time() - self.ask_at < DOUBLE_CLICK_GUARD_SEC:
                 return
             pair, self.ask = self.ask, None
+            closing = self.ask_kind == "close"
             if what == "CANCEL":
-                self.say("Cancelled. Nothing was opened.", 6)
-            else:
+                self.say("Cancelled. Nothing was closed." if closing else "Cancelled. Nothing was opened.", 6)
+            elif closing and what == "CLOSE":
+                self.busy = True
+                self.say(f"{pair.split('/')[0]} {self.ask_side.upper()} close in progress...", 120)
+                threading.Thread(target=self.leave, args=(pair, self.ask_trade, self.ask_side), daemon=True).start()
+            elif not closing and what == "START":
                 self.busy = True
                 self.say(f"{pair.split('/')[0]} {self.ask_side.upper()} start in progress...", 120)
                 threading.Thread(target=self.enter, args=(pair, self.ask_side), daemon=True).start()
             return
+        if not isinstance(what, tuple):
+            return
+        kind, what = what
         pair = next((p for p in self.pairs if p.split("/")[0] == what), None)
-        if not pair or pair in self.open:
+        if not pair:
+            return
+        if kind == "close" and pair not in self.open:
+            return
+        if kind == "close":
+            trade = self.trades.get(pair)
+            if not self.ok:
+                self.say("[bold red]The bot is not reachable, so a position cannot be closed.[/]")
+            elif not trade or trade.get("trade_id") is None:
+                self.say(f"[bold yellow]{what}: open-position data is not available yet. Try again in a minute.[/]")
+            else:
+                # Fix the trade and its direction when the question opens.
+                self.ask_kind, self.ask_trade = "close", trade["trade_id"]
+                self.ask_side = "short" if trade.get("is_short") else "long"
+                self.ask, self.ask_at, self.msg = pair, time.time(), ""
+            return
+        if pair in self.open:
             return
         if not self.ok:
             self.say("[bold red]The bot is not reachable, so a position cannot be opened.[/]")
@@ -125,6 +166,7 @@ class Data:
             self.say(f"[bold yellow]{what}: not enough data yet to choose a direction. Try again in a minute.[/]")
         else:
             # Direction as the bot sees it: the trend, without a trend the side with the better model score.
+            self.ask_kind, self.ask_trade = "open", None
             self.ask_side = "long" if self.coins[pair]["look"] == 1 else "short"
             self.ask, self.ask_at, self.msg = pair, time.time(), ""
 
@@ -174,6 +216,55 @@ class Data:
         finally:
             self.busy = False
 
+    def leave(self, pair, trade_id, side):
+        name = pair.split("/")[0]
+        payload = {"tradeid": trade_id, "ordertype": "market"}
+        try:
+            if DRY:
+                time.sleep(0.2)
+                self.last_forceexit = {"dry": True, **payload}
+                self.say(f"[bold yellow]PRACTICE: a {name} {side.upper()} close would have been sent.[/]")
+                return
+            trade = self.trades.get(pair)
+            if trade_id is None or (trade is not None and trade.get("trade_id") != trade_id):
+                self.say(f"[bold yellow]{name}: this position changed or closed in the meantime, so no close was sent.[/]", 30)
+                return
+            # One attempt only: never repeat an exit whose answer was lost.
+            response = requests.post(
+                f"{self.base}/forceexit",
+                auth=self.auth,
+                json=payload,
+                timeout=60,
+            )
+            try:
+                body = response.json()
+            except ValueError:
+                body = {}
+            self.last_forceexit = {"dry": False, "status": response.status_code, **payload}
+            if response.status_code == 200 and "Created exit order" in str(body.get("result", "")):
+                self.say(
+                    f"[bold green]{name} {side.upper()} close sent: the bot exits at market and cancels the exchange stop.[/]",
+                    40,
+                )
+            else:
+                err = str(body.get("error") or body.get("detail") or body.get("result") or response.status_code)
+                for src, dst in (
+                    ("invalid argument", "this position is no longer open"),
+                    ("not running", "the bot is not running"),
+                    ("Failed to exit", "the bot could not close it (for example because of a pending order)"),
+                ):
+                    err = dst if src in err else err
+                self.say(f"[bold red]{name} did not close: {err.replace('[', '(')[:90]}[/]", 40)
+        except requests.exceptions.Timeout:
+            self.say(
+                f"[bold red]{name}: no reply in time. Check Arena to see whether it closed before trying again.[/]",
+                60,
+            )
+        except Exception as exc:
+            self.say(f"[bold red]{name} did not close: {type(exc).__name__}[/]", 40)
+        finally:
+            self.busy = False
+
     def load_winner(self):
         try:
             winner = json.loads(WINNER.read_text(encoding="utf-8"))
@@ -207,7 +298,18 @@ class Data:
         self.ok = bool(whitelist)
         if whitelist:
             self.pairs = whitelist["whitelist"]
-        self.open = {trade["pair"] for trade in (api_get(self.base, self.auth, "status", []) or [])}
+        status = api_get(self.base, self.auth, "status", None)
+        if status is not None or not self.ok:
+            self.trades = {trade["pair"]: trade for trade in (status or [])}
+        self.open = set(self.trades)
+        if FAKE_OPEN and self.ok and not self.open and self.pairs:
+            pair = self.pairs[0]
+            price = self.prices.get(pair.split("/")[0] + "USDC") or 1.0
+            self.trades = {pair: {
+                "trade_id": -1, "pair": pair, "is_short": False, "open_rate": price * 0.99,
+                "stake_amount": self.stake or 80.0, "_fake": True,
+            }}
+            self.open = {pair}
         count, balance = api_get(self.base, self.auth, "count"), api_get(self.base, self.auth, "balance")
         if count:
             self.slots = int(count["current"]), int(count["max"])
@@ -296,7 +398,15 @@ def build(data: Data):
     rows = sorted((row(pair, data) for pair in data.pairs), key=lambda item: item[:2])
     good = sum(1 for coin in data.coins.values() if (coin["score"] or 0) >= data.thr)
     out = Layout()
-    out.split_column(Layout(name="h", size=3), Layout(name="b", ratio=1), Layout(name="f", size=8 if data.ask else 5))
+    opens = [pair for pair in data.pairs if pair in data.open] + sorted(pair for pair in data.open if pair not in data.pairs)
+    if opens:
+        # Own section for open positions: the close icon lives here, never on the coin rows.
+        out.split_column(
+            Layout(name="h", size=3), Layout(name="b", ratio=1), Layout(name="o", size=3),
+            Layout(name="f", size=7 if data.ask else 4),
+        )
+    else:
+        out.split_column(Layout(name="h", size=3), Layout(name="b", ratio=1), Layout(name="f", size=8 if data.ask else 5))
     badge = "[bold green]RUNNING[/]" if data.ok else "[bold red]BOT UNREACHABLE[/]"
     now = datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
     practice = "  |  PRACTICE (--dry)" if DRY else ""
@@ -319,6 +429,8 @@ def build(data: Data):
         for item in part:
             table.add_row(*item[2])
         out[key].update(Panel(table, title=title, border_style=border, box=box.ROUNDED, padding=0))
+    if opens:
+        out["o"].update(open_panel(data, opens))
     if data.sid in BANDS:
         long_band, short_band = BANDS[data.sid][1], BANDS[data.sid][-1]
         hint = (
@@ -328,12 +440,14 @@ def build(data: Data):
     else:
         hint = f" besides the score, the strategy entry rule is also required: {data.sname}"
     if data.ask:
-        out["f"].update(ask_panel(data))
+        out["f"].update(close_panel(data) if data.ask_kind == "close" else ask_panel(data))
     elif time.time() < data.msg_until:
-        out["f"].update(Panel(data.msg, title="Manual entry", border_style="yellow", box=box.ROUNDED))
+        out["f"].update(Panel(data.msg, title="Manual entry / close", border_style="yellow", box=box.ROUNDED))
     else:
+        fake = "  [bold yellow]PRACTICE: made-up open position.[/]" if FAKE_OPEN and any(t.get("_fake") for t in data.trades.values()) else ""
         out["f"].update(Panel(
-            hint + "\n[dim]The score updates hourly, RSI is live (5 s).[/]  [bold green]▶[/] = manual entry: click it, then confirm.",
+            hint + "\n[dim]The score updates hourly, RSI is live (5 s).[/]  [bold green]▶[/] = manual entry,  [bold red]■[/] = manual close of an open position: click it, then confirm."
+            + fake,
             border_style="white", box=box.ROUNDED,
         ))
     return out
@@ -360,6 +474,62 @@ def ask_panel(data: Data):
     return Panel(text + "        ".join(buttons), title=title, border_style="bold yellow", box=box.DOUBLE)
 
 
+def profit_of(data: Data, pair: str):
+    trade = data.trades.get(pair) or {}
+    name = pair.split("/")[0]
+    short = bool(trade.get("is_short"))
+    current = data.prices.get(name + "USDC") or trade.get("current_rate")
+    opened = trade.get("open_rate")
+    if opened and current:
+        ratio = (float(current) / float(opened) - 1) * (-1 if short else 1)
+        return ratio * 100, ratio * float(trade.get("stake_amount") or 0)
+    return trade.get("profit_pct"), trade.get("profit_abs")
+
+
+def close_panel(data: Data):
+    name, trade = data.ask.split("/")[0], data.trades.get(data.ask) or {}
+    way = "[bold red]SHORT[/]" if data.ask_side == "short" else "[bold green]LONG[/]"
+    current = data.prices.get(name + "USDC") or trade.get("current_rate")
+    opened = trade.get("open_rate")
+    pct = usdc = None
+    if opened and current:
+        ratio = (float(current) / float(opened) - 1) * (-1 if data.ask_side == "short" else 1)
+        pct, usdc = ratio * 100, ratio * float(trade.get("stake_amount") or 0)
+    elif trade.get("profit_pct") is not None:
+        pct, usdc = trade.get("profit_pct"), trade.get("profit_abs")
+    if pct is None:
+        result = "-"
+    else:
+        tone = "green" if pct >= 0 else "red"
+        result = f"[{tone}]{signed(pct, 2)}%{'' if usdc is None else ' (' + signed(usdc, 2) + ' USDC)'}[/]"
+    gone = "" if data.ask in data.open else "   [bold red]This position closed in the meantime.[/]"
+    text = (
+        f"[bold]Close [cyan]{name}[/] {way}?[/]{gone}\n"
+        f"Entry price: {px(opened)}   Current price: {px(current)}   Current result: {result}   (approx., before fees)\n\n"
+    )
+    buttons = [
+        f"[bold white on {color}]{BUTTONS[key].replace('[', chr(92) + '[')}[/]"
+        for key, color in (("CLOSE", "red"), ("CANCEL", "grey37"))
+    ]
+    title = "PRACTICE" if DRY else "[bold]MANUAL CLOSE, REAL MONEY[/]"
+    return Panel(text + "        ".join(buttons), title=title, border_style="bold red", box=box.DOUBLE)
+
+
+def open_panel(data: Data, opens):
+    parts = []
+    for pair in opens:
+        trade = data.trades.get(pair) or {}
+        pct, usdc = profit_of(data, pair)
+        result = "" if pct is None else f"  [{'green' if pct >= 0 else 'red'}]{signed(pct, 2)}%{'' if usdc is None else ' (' + signed(usdc, 2) + ' USDC)'}[/]"
+        way = "[red]SHORT[/]" if trade.get("is_short") else "[green]LONG[/]"
+        parts.append(f"[bold red]{CLOSE_ICON}[/] [bold cyan]{pair.split('/')[0]}[/] {way}{result}")
+    maximum = data.slots[1] or 4
+    text = f"[bold]Open positions ({len(opens)}/{maximum}):[/]   " + "      ".join(parts) + "      [dim]■ = manual close: click it, then confirm.[/]"
+    if FAKE_OPEN and any(trade.get("_fake") for trade in data.trades.values()):
+        text += "  [bold yellow]PRACTICE: made-up position.[/]"
+    return Panel(text, border_style="green", box=box.ROUNDED)
+
+
 def hit(console, layout, x, y):
     """Coin name or button key under the 0-based cell, found in the picture that is on the screen."""
     lines = ["".join(getattr(part, "text", str(part)) for part in line) for line in console.render_lines(layout, console.options.update(height=console.height))]
@@ -372,7 +542,10 @@ def hit(console, layout, x, y):
     if 0 <= y < len(lines):
         for match in re.finditer(r"▶ (\S+)", lines[y]):
             if match.start() - 1 <= x < match.end():
-                return match.group(1)
+                return ("start", match.group(1))
+        for match in re.finditer(CLOSE_ICON + r" (\S+)", lines[y]):
+            if match.start() - 1 <= x < match.end() and match.group(1) != "=":
+                return ("close", match.group(1))
     return None
 
 
@@ -410,8 +583,12 @@ def run(data: Data):
                             last = 0.0
                     buf = buf[end:]
                 if data.ask and time.time() - data.ask_at > CONFIRM_TIMEOUT_SEC:
+                    closing = data.ask_kind == "close"
                     data.ask = None
-                    data.say("Confirmation timed out. Nothing was opened.", 6)
+                    data.say("Confirmation timed out. Nothing was closed." if closing else "Confirmation timed out. Nothing was opened.", 6)
+                if data.ask and data.ask_kind == "close" and data.ok and data.ask not in data.open:
+                    gone, data.ask = data.ask, None
+                    data.say(f"[bold yellow]{gone.split('/')[0]}: the position closed in the meantime.[/]", 10)
                 if time.time() - last >= 1:
                     try:
                         shown = build(data)
@@ -451,12 +628,12 @@ def main():
         if not coin:
             print("no coin available")
             return
-        data.click(coin)
+        data.click(("start", coin))
         print(json.dumps({"ask": data.ask, "side": data.ask_side, "dry": DRY}))
         data.ask_at = time.time() - 1
         data.click("CANCEL")
         print(json.dumps({"after_cancel": data.ask, "msg": data.msg}))
-        data.click(coin)
+        data.click(("start", coin))
         data.ask_at = time.time() - 1
         data.click("START")
         deadline = time.time() + 5

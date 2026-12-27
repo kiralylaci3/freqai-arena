@@ -54,9 +54,11 @@ A telepítő a LIVE kulcs ellenőrzésekor **csak olvasó** hívással lekéri a
 #### 39 USDC futures pár, BTC megjegyzés
 A kereskedési whitelist a 39 USDC-M párt tartalmazza, BTC-vel együtt. A BTC futures lépésköz **0,001**, a minimum megbízás **50 USDC**, ezért kis slotra a BTC megbízás csak akkor megy át, ha a BTC árfolyam legalább **50 000**. A BTC megbízás méretét a csomag **nem növeli**.
 
-#### Modellpontszám-tábla és kézi nyitás
+#### Modellpontszám-tábla, kézi nyitás és kézi zárás
 A `FreqAI Arena Score Table` ablak angolul mutatja a figyelt coinok modellpontját és RSI-jét. Gyakorláshoz: `ftdash-rsi --dry` — a kattintás működik, megbízás nem megy ki.
 Minden coin, amelyik még nincs nyitva, kattintható ▶ ikont kap. A megerősítésnek két választása van: **START** vagy **CANCEL**. Az irányt a bot választja (4 órás trend, ha nincs tiszta trend, a jobb modellpont). START a `POST /forceenter` hívást küldi `entry_tag=force_entry` értékkel; a méret, a stop, a kilépés, a 72 órás limit és a max. 4 pozíció a bottól jön. A megerősítés 30 másodperc után magától megszakad, és véd a dupla kattintás ellen. `force_entry_enable` true, a force-entry megbízás market.
+
+Ha van nyitott pozíció, a coin-táblák és az alsó panel között megjelenik az **Open positions (n/4)** sáv. Minden nyitott pozíción piros **■** záróikon, coin, LONG/SHORT és az aktuális eredmény % / USDC látszik. A coin-sorokon csak a ▶ nyitóikon marad; nyitott coin sorában nincs ikon. A ■ kattintása **Close XRP LONG?** megerősítést nyit belépő árral, aktuális árral, eredménnyel (kb., díjak előtt), és csak **CLOSE** / **CANCEL** gombbal. CLOSE a `POST /api/v1/forceexit` hívást küldi `{"tradeid": id, "ordertype": "market"}` törzzsel. Ugyanaz a 0,7 mp-es duplakattintás-védelem, 30 mp-es automatikus megszakítás és egyszeri küldés érvényes. Ha a pozíció közben lezárul, a panel bezárul; ha a trade id megváltozott, a zárást nem küldi el. `--dry` csak kiírja, mi ment volna el. A force-exit megbízás market.
 
 #### Nyitás/zárás hang
 Opcionális. Bekapcsolva a szerver 20% hangerőn jelez, amikor pozíció nyílik vagy zárul.
@@ -266,9 +268,11 @@ When LIVE keys are checked, the installer makes a **read-only** `GET /fapi/v1/mu
 #### 39 USDC futures coins and the BTC note
 The trading whitelist contains the 39 USDC-M pairs, including BTC. BTC futures step size is **0.001** and the minimum order is **50 USDC**, so with a small slot a BTC order only passes when the BTC price is at least **50,000**. The package does **not** increase the BTC order size.
 
-#### Model score table and manual entry
+#### Model score table, manual entry, and manual close
 The `FreqAI Arena Score Table` window shows model scores and RSI in English. Practice mode: `ftdash-rsi --dry` — clicks work, no order is sent.
 Each coin that is not already open has a clickable ▶ icon. Confirmation has only two choices: **START** or **CANCEL**. The bot chooses long or short (4h trend, or if there is no clear trend, the side with the better model score) and the confirmation shows that direction. START sends `POST /forceenter` with `entry_tag=force_entry`, so size, stop, exit, the 72 h limit and the max 4 positions all come from the bot. Confirmation auto-cancels after 30 seconds and ignores double clicks. `force_entry_enable` is true and force-entry orders are market orders.
+
+When positions are open, an **Open positions (n/4)** strip appears between the coin tables and the bottom panel. Each open position shows a red **■** close icon, the coin, LONG/SHORT, and the current result in % and USDC. Coin rows keep only the ▶ entry icon; an open coin's row has no icon. Clicking ■ opens **Close XRP LONG?** with entry price, current price, and result % and USDC (approx., before fees), and only **CLOSE** and **CANCEL**. CLOSE sends `POST /api/v1/forceexit` with `{"tradeid": id, "ordertype": "market"}`. The same 0.7 s double-click guard, 30 s auto-cancel, and single attempt apply. The panel closes if the position closes meanwhile, and a close is refused if the trade id changed. `--dry` only prints what would be sent. Force-exit orders are market orders.
 
 #### Open/close sound
 Optional. When enabled, the server plays a short sound at 20% volume when a position opens or closes.

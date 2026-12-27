@@ -159,6 +159,8 @@ if cfg.get("force_entry_enable") is not True:
     errs.append("force_entry_enable is not true")
 if (cfg.get("order_types") or {}).get("force_entry") != "market":
     errs.append("force_entry order type is not market")
+if (cfg.get("order_types") or {}).get("force_exit") != "market":
+    errs.append("force_exit order type is not market")
 if credit:
     if cfg.get("margin_mode") != "cross" or cfg.get("proxy_coin") != "BNFCR" or cfg.get("stake_currency") != "USDC":
         errs.append("credit mode config is not cross/BNFCR/USDC")
