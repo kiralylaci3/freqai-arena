@@ -119,6 +119,64 @@ if [[ -f "$HOME/.local/share/freqai-arena/trading_mode.json" ]]; then
 fi
 ok "Active trading mode: $MODE_LABEL"
 
+if [[ -f "$FREQTRADE_DIR/ftdash_rsi.py" && -x "$HOME/.local/bin/ftdash-rsi" ]]; then
+  ok "Model score table launcher present"
+else
+  fail "Model score table is missing" "Re-run ./install.sh to deploy ftdash_rsi.py and ftdash-rsi."
+fi
+if [[ -f "$FREQTRADE_DIR/trade_sound.py" ]]; then
+  ok "Optional open/close sound watcher present"
+else
+  fail "trade_sound.py is missing" "Re-run ./install.sh."
+fi
+CFG_CHECK=""
+if [[ -x "$VENV_PY" ]]; then
+  CFG_CHECK="$("$VENV_PY" - <<'PY' 2>&1 || true
+import json, os, pathlib
+ft = pathlib.Path(os.environ["FREQTRADE_DIR"])
+state = pathlib.Path.home() / ".local/share/freqai-arena/trading_mode.json"
+mode = "local_demo"
+credit = False
+if state.exists():
+    data = json.loads(state.read_text(encoding="utf-8"))
+    mode = data.get("mode") or mode
+    credit = bool(data.get("credit_mode")) and mode == "live"
+names = {
+    "local_demo": "config_arena_local_demo.json",
+    "binance_demo": "config_arena_futures.json",
+    "live": "config_arena_live.json",
+}
+path = ft / "user_data" / names.get(mode, names["local_demo"])
+if not path.exists():
+    print("BAD:missing config")
+    raise SystemExit(0)
+cfg = json.loads(path.read_text(encoding="utf-8"))
+pairs = (cfg.get("exchange") or {}).get("pair_whitelist") or []
+errs = []
+if len(pairs) != 39 or "BTC/USDC:USDC" not in pairs:
+    errs.append(f"whitelist has {len(pairs)} pairs")
+if cfg.get("force_entry_enable") is not True:
+    errs.append("force_entry_enable is not true")
+if (cfg.get("order_types") or {}).get("force_entry") != "market":
+    errs.append("force_entry order type is not market")
+if credit:
+    if cfg.get("margin_mode") != "cross" or cfg.get("proxy_coin") != "BNFCR" or cfg.get("stake_currency") != "USDC":
+        errs.append("credit mode config is not cross/BNFCR/USDC")
+else:
+    if cfg.get("margin_mode") != "isolated":
+        errs.append("expected isolated margin")
+    if cfg.get("proxy_coin"):
+        errs.append("proxy_coin should be unset outside credit mode")
+print("BAD:" + "; ".join(errs) if errs else f"OK:{mode}:{len(pairs)}:{cfg.get('margin_mode')}")
+PY
+)"
+  if [[ "$CFG_CHECK" == OK:* ]]; then
+    ok "Active config whitelist, force-entry, and margin mode (${CFG_CHECK#OK:})"
+  elif [[ -n "$CFG_CHECK" ]]; then
+    fail "Active trading config check failed: ${CFG_CHECK#BAD:}" "Re-run ./install.sh so the 39-coin whitelist and account-mode settings are rewritten."
+  fi
+fi
+
 INIT_STATUS=""
 if [[ -f "$HOME/.local/share/freqai-arena/initial_arena.json" ]]; then
   INIT_STATUS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$HOME/.local/share/freqai-arena/initial_arena.json" 2>/dev/null || true)"

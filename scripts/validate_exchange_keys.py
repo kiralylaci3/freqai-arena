@@ -23,6 +23,18 @@ DEMO_FAPI = "https://demo-fapi.binance.com"
 LIVE_SAPI = "https://api.binance.com"
 DEMO_SAPI = "https://demo-api.binance.com"
 HTTP_TIMEOUT = 15
+ARENA_SYMBOLS = [
+    "1000BONKUSDC", "1000PEPEUSDC", "1000SHIBUSDC", "AAVEUSDC",
+    "ADAUSDC", "ARBUSDC", "AVAXUSDC", "BCHUSDC",
+    "BIOUSDC", "BNBUSDC", "BOMEUSDC", "BTCUSDC",
+    "CRVUSDC", "DATAIPUSDC", "DOGEUSDC", "ENAUSDC",
+    "ETHUSDC", "ETHFIUSDC", "FILUSDC", "HBARUSDC",
+    "HYPEUSDC", "KAITOUSDC", "LINKUSDC", "LTCUSDC",
+    "NEARUSDC", "NEOUSDC", "ORDIUSDC", "PENGUUSDC",
+    "SOLUSDC", "SUIUSDC", "TIAUSDC", "TRUMPUSDC",
+    "TRXUSDC", "UNIUSDC", "WIFUSDC", "WLDUSDC",
+    "WLFIUSDC", "XRPUSDC", "ZECUSDC",
+]
 
 
 def _mock_path() -> Path | None:
@@ -110,22 +122,29 @@ def mock_signed(mock: dict, base: str, path: str, key: str, secret: str) -> tupl
         if not acc.get("futures", True):
             return 401, {"code": -2015, "msg": "Futures permission missing."}
         usdc = float(acc.get("futures_usdc", 0.0))
-        assets = acc.get("assets") or [{"asset": "USDC", "walletBalance": str(usdc), "availableBalance": str(usdc)}]
+        bnfcr = float(acc.get("futures_bnfcr", 0.0))
+        assets = acc.get("assets")
+        if not assets:
+            assets = [{"asset": "USDC", "walletBalance": str(usdc), "availableBalance": str(usdc)}]
+            if bnfcr or acc.get("multi_assets_margin"):
+                assets.append({"asset": "BNFCR", "walletBalance": str(bnfcr), "availableBalance": str(bnfcr)})
         return 200, {
             "canTrade": True,
+            **({} if acc.get("multi_assets_fail") else {"multiAssetsMargin": bool(acc.get("multi_assets_margin"))}),
             "assets": assets,
-            "totalWalletBalance": str(acc.get("totalWalletBalance", usdc)),
+            "totalWalletBalance": str(acc.get("totalWalletBalance", usdc or bnfcr)),
         }
+    if path.endswith("/multiAssetsMargin"):
+        if acc.get("multi_assets_fail"):
+            return 500, {"msg": "multi-assets mode unavailable"}
+        return 200, {"multiAssetsMargin": bool(acc.get("multi_assets_margin"))}
+    if path.endswith("/positionSide/dual"):
+        return 200, {"dualSidePosition": bool(acc.get("hedge_mode"))}
     if path.endswith("/exchangeInfo"):
         symbols = []
         mins = acc.get("min_notional") or mock.get("min_notional") or {}
         default_min = float(mock.get("default_min_notional", 5.0))
-        pairs = mock.get("symbols") or [
-            "BTCUSDC", "ETHUSDC", "SOLUSDC", "BNBUSDC", "XRPUSDC",
-            "ZECUSDC", "DOGEUSDC", "NEARUSDC", "ENAUSDC", "LINKUSDC",
-            "UNIUSDC", "SUIUSDC", "1000PEPEUSDC", "AAVEUSDC", "LTCUSDC",
-            "BCHUSDC", "WLDUSDC", "ADAUSDC", "AVAXUSDC", "FILUSDC",
-        ]
+        pairs = mock.get("symbols") or list(ARENA_SYMBOLS)
         for sym in pairs:
             symbols.append({
                 "symbol": sym,
@@ -243,18 +262,44 @@ def validate_keys(mode: str, key: str, secret: str) -> dict[str, Any]:
             }
 
     usdc = 0.0
+    bnfcr = 0.0
+    account_multi = None
     if isinstance(body, dict):
+        if "multiAssetsMargin" in body:
+            account_multi = bool(body.get("multiAssetsMargin"))
         for asset in body.get("assets") or []:
-            if str(asset.get("asset")) == "USDC":
-                usdc = float(asset.get("availableBalance") or asset.get("walletBalance") or 0.0)
-                break
+            name = str(asset.get("asset"))
+            bal = float(asset.get("availableBalance") or asset.get("walletBalance") or 0.0)
+            if name == "USDC":
+                usdc = bal
+            elif name == "BNFCR":
+                bnfcr = bal
+
+    detected = detect_account_mode(mode, key, secret, account_multi=account_multi)
+    if mode == "live" and not detected.get("ok"):
+        return {
+            "ok": False,
+            "reason": detected.get("reason") or "account_mode_unknown",
+            "message": detected.get("message") or "Could not detect the Binance futures account mode.",
+            "public_ip": ip,
+        }
+    credit_mode = bool(detected.get("credit_mode")) if mode == "live" else False
+    collateral = bnfcr if credit_mode and bnfcr > 0 else usdc
+    if credit_mode and collateral <= 0:
+        collateral = bnfcr or usdc
 
     return {
         "ok": True,
         "reason": "ok",
         "message": "API key accepted by a read-only account check.",
         "public_ip": ip,
-        "futures_usdc": usdc,
+        "futures_usdc": collateral,
+        "futures_usdc_raw": usdc,
+        "futures_bnfcr": bnfcr,
+        "credit_mode": credit_mode,
+        "multi_assets_margin": bool(detected.get("multi_assets_margin")) if mode == "live" else False,
+        "account_mode": detected.get("account_mode") if mode == "live" else "demo",
+        "account_mode_message": detected.get("message") if mode == "live" else "Demo modes keep isolated margin.",
         "restrictions": {
             "enableWithdrawals": bool(restrictions.get("enableWithdrawals")) if restrictions else None,
             "enableFutures": bool(restrictions.get("enableFutures")) if restrictions else None,
@@ -271,12 +316,7 @@ def futures_min_notionals(mode: str) -> dict[str, float]:
         # mock_signed requires a valid key; use public-style fallback
         mins = mock.get("min_notional") or {}
         default_min = float(mock.get("default_min_notional", 5.0))
-        symbols = mock.get("symbols") or list(mins) or [
-            "BTCUSDC", "ETHUSDC", "SOLUSDC", "BNBUSDC", "XRPUSDC",
-            "ZECUSDC", "DOGEUSDC", "NEARUSDC", "ENAUSDC", "LINKUSDC",
-            "UNIUSDC", "SUIUSDC", "1000PEPEUSDC", "AAVEUSDC", "LTCUSDC",
-            "BCHUSDC", "WLDUSDC", "ADAUSDC", "AVAXUSDC", "FILUSDC",
-        ]
+        symbols = mock.get("symbols") or list(mins) or list(ARENA_SYMBOLS)
         return {s: float(mins.get(s, default_min)) for s in symbols}
     data = http_get_json(f"{fapi}/fapi/v1/exchangeInfo")
     out: dict[str, float] = {}
@@ -303,24 +343,87 @@ def to_freqtrade_pair(symbol: str) -> str:
     return raw
 
 
-def plan_live_pairs(futures_usdc: float, mode: str = "live") -> dict[str, Any]:
+def detect_account_mode(
+    mode: str,
+    key: str,
+    secret: str,
+    account_multi: bool | None = None,
+) -> dict[str, Any]:
+    """Read-only Binance futures account-mode detection. Never changes exchange settings."""
+    if mode != "live":
+        return {
+            "ok": True,
+            "credit_mode": False,
+            "multi_assets_margin": False,
+            "account_mode": "demo",
+            "message": "Demo modes keep isolated margin.",
+        }
+    fapi = LIVE_FAPI
+    st, body = signed_get(fapi, "/fapi/v1/multiAssetsMargin", key, secret)
+    multi = None
+    if st == 200 and isinstance(body, dict) and "multiAssetsMargin" in body:
+        multi = bool(body.get("multiAssetsMargin"))
+    elif account_multi is not None:
+        multi = bool(account_multi)
+    if multi is None:
+        return {
+            "ok": False,
+            "reason": "account_mode_unknown",
+            "credit_mode": False,
+            "message": (
+                "Could not read whether this live futures account uses Multi-Asset / Credits Trading Mode. "
+                "The installer will not guess. Check the key, IP whitelist, and Futures permission, then retry."
+            ),
+        }
+    hedge = False
+    pst, pbody = signed_get(fapi, "/fapi/v1/positionSide/dual", key, secret)
+    if pst == 200 and isinstance(pbody, dict):
+        hedge = bool(pbody.get("dualSidePosition"))
+    if hedge:
+        return {
+            "ok": False,
+            "reason": "hedge_mode",
+            "credit_mode": multi,
+            "multi_assets_margin": multi,
+            "message": (
+                "This futures account is in Hedge Mode. Freqtrade needs One-way Mode. "
+                "Change Position Mode on Binance yourself, then retry. The installer never changes exchange settings."
+            ),
+        }
+    if multi:
+        return {
+            "ok": True,
+            "credit_mode": True,
+            "multi_assets_margin": True,
+            "account_mode": "credit",
+            "message": (
+                "Credits Trading Mode detected (multiAssetsMargin true). "
+                "The bot will use cross margin, proxy_coin BNFCR, stake currency USDC, and the BNFCR balance fix."
+            ),
+        }
+    return {
+        "ok": True,
+        "credit_mode": False,
+        "multi_assets_margin": False,
+        "account_mode": "single_asset",
+        "message": "Single-asset futures account detected. The bot will keep isolated margin.",
+    }
+
+
+def plan_live_pairs(futures_usdc: float, mode: str = "live", credit_mode: bool = False) -> dict[str, Any]:
     mins = futures_min_notionals(mode)
-    arena = [
-        "BTCUSDC", "ETHUSDC", "SOLUSDC", "BNBUSDC", "XRPUSDC",
-        "ZECUSDC", "DOGEUSDC", "NEARUSDC", "ENAUSDC", "LINKUSDC",
-        "UNIUSDC", "SUIUSDC", "1000PEPEUSDC", "AAVEUSDC", "LTCUSDC",
-        "BCHUSDC", "WLDUSDC", "ADAUSDC", "AVAXUSDC", "FILUSDC",
-    ]
+    arena = list(ARENA_SYMBOLS)
     tradable_balance = max(0.0, futures_usdc * 0.97)
     # Need at least one slot that can meet the cheapest pair minimum.
     cheapest = min((mins.get(s, 5.0) for s in arena), default=5.0)
+    wallet_name = "BNFCR / USDC collateral" if credit_mode else "USDC"
     if futures_usdc <= 0:
         return {
             "ok": False,
             "reason": "usdc_not_in_futures",
             "message": (
-                "No USDC was found in the USD-M Futures wallet. "
-                "Move USDC into the Futures wallet yourself. This installer never transfers funds."
+                f"No {wallet_name} was found in the USD-M Futures wallet. "
+                "Move funds into the Futures wallet yourself. This installer never transfers funds."
             ),
             "pairs": [],
             "max_open_trades": 0,
@@ -361,18 +464,21 @@ def plan_live_pairs(futures_usdc: float, mode: str = "live") -> dict[str, Any]:
             "pairs": [],
             "max_open_trades": 0,
         }
+    # Keep the full 39-coin whitelist, including BTC. Slot size is never raised to force a BTC fill.
+    chosen_pairs = [to_freqtrade_pair(s) for s in arena]
     excluded = [to_freqtrade_pair(s) for s in arena if s not in chosen_symbols]
     return {
         "ok": True,
         "reason": "ok",
         "message": (
-            f"Live Futures wallet has {futures_usdc:.2f} USDC. "
+            f"Live Futures wallet has {futures_usdc:.2f} {wallet_name}. "
             f"Using {chosen_slots} max open position(s) and {len(chosen_pairs)} pair(s)."
         ),
         "pairs": chosen_pairs,
-        "excluded": [to_freqtrade_pair(s) for s in excluded],
+        "excluded": excluded,
         "max_open_trades": chosen_slots,
         "futures_usdc": futures_usdc,
+        "credit_mode": bool(credit_mode),
     }
 
 
@@ -391,7 +497,11 @@ def main() -> int:
     secret = vals.get("FREQTRADE__EXCHANGE__SECRET") or vals.get("BINANCE_API_SECRET") or ""
     result = validate_keys(args.mode, key, secret)
     if result.get("ok") and args.plan_live and args.mode == "live":
-        plan = plan_live_pairs(float(result.get("futures_usdc") or 0.0), "live")
+        plan = plan_live_pairs(
+            float(result.get("futures_usdc") or 0.0),
+            "live",
+            credit_mode=bool(result.get("credit_mode")),
+        )
         result["live_plan"] = plan
         if not plan.get("ok"):
             result["ok"] = False

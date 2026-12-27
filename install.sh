@@ -238,6 +238,7 @@ mkdir -p "$FREQTRADE_DIR/arena/futures_top20/data" \
          "$FREQTRADE_DIR/user_data/models/ft20_s03_catboost" \
          "$FREQTRADE_DIR/user_data/models/ft20_winners" \
          "$FREQTRADE_DIR/scripts" \
+         "$FREQTRADE_DIR/patches" \
          "$SECRETS_DIR" \
          "$HOME/.local/bin"
 
@@ -247,12 +248,16 @@ cp -a "$REPO_DIR/strategies/legacy/." "$FREQTRADE_DIR/user_data/strategies/legac
 cp -a "$REPO_DIR/scripts/ai_api_gateway.py" "$FREQTRADE_DIR/ai_api_gateway.py"
 cp -a "$REPO_DIR/scripts/db_logger.py" "$FREQTRADE_DIR/db_logger.py"
 cp -a "$REPO_DIR/dashboard/ftdash_arena.py" "$FREQTRADE_DIR/ftdash_arena.py"
+cp -a "$REPO_DIR/dashboard/ftdash_rsi.py" "$FREQTRADE_DIR/ftdash_rsi.py"
 cp -a "$REPO_DIR/dashboard/ftdash-arena.sh" "$HOME/.local/bin/ftdash-arena"
+cp -a "$REPO_DIR/dashboard/ftdash-rsi.sh" "$HOME/.local/bin/ftdash-rsi"
 cp -a "$REPO_DIR/scripts/trading_mode.py" "$FREQTRADE_DIR/trading_mode.py"
 cp -a "$REPO_DIR/scripts/run_arena_bot.sh" "$FREQTRADE_DIR/run_arena_bot.sh"
 cp -a "$REPO_DIR/scripts/validate_exchange_keys.py" "$FREQTRADE_DIR/validate_exchange_keys.py"
-chmod +x "$FREQTRADE_DIR/run_arena_bot.sh"
-chmod +x "$HOME/.local/bin/ftdash-arena" \
+cp -a "$REPO_DIR/scripts/trade_sound.py" "$FREQTRADE_DIR/trade_sound.py"
+cp -a "$REPO_DIR/patches/." "$FREQTRADE_DIR/patches/"
+chmod +x "$FREQTRADE_DIR/run_arena_bot.sh" "$FREQTRADE_DIR/trade_sound.py" "$FREQTRADE_DIR/ftdash_rsi.py"
+chmod +x "$HOME/.local/bin/ftdash-arena" "$HOME/.local/bin/ftdash-rsi" \
          "$FREQTRADE_DIR/ai_api_gateway.py" \
          "$FREQTRADE_DIR/db_logger.py" \
          "$FREQTRADE_DIR/arena/weekly_arena_retest.py" \
@@ -340,6 +345,20 @@ if [[ "$CONFIRM_OLD_OFF_JSON" == "1" ]]; then
   CONFIRM_OLD_OFF=1
 fi
 echo "[OK]   Trading mode: $TRADING_MODE"
+CREDIT_MODE_JSON="$("$FREQTRADE_DIR/.venv/bin/python" -c 'import json,sys; print(1 if json.load(open(sys.argv[1])).get("credit_mode") else 0)' "$STATE_DIR/trading_mode.json" 2>/dev/null || echo 0)"
+SOUND_ENABLED_JSON="$("$FREQTRADE_DIR/.venv/bin/python" -c 'import json,sys; print(1 if json.load(open(sys.argv[1])).get("sound_enabled") else 0)' "$STATE_DIR/trading_mode.json" 2>/dev/null || echo 0)"
+if [[ "$TRADING_MODE" == "live" && "$CREDIT_MODE_JSON" == "1" ]]; then
+  echo "[OK]   Credits Trading Mode: cross margin, proxy_coin BNFCR, stake currency USDC."
+  "$FREQTRADE_DIR/.venv/bin/python" "$REPO_DIR/scripts/trading_mode.py" bnfcr-fix --enable >/dev/null
+  echo "[OK]   Installed the BNFCR balance fix in the bot virtual environment."
+else
+  "$FREQTRADE_DIR/.venv/bin/python" "$REPO_DIR/scripts/trading_mode.py" bnfcr-fix --disable >/dev/null || true
+  if [[ "$TRADING_MODE" == "live" ]]; then
+    echo "[OK]   Single-asset account: isolated margin."
+  else
+    echo "[OK]   Demo mode: isolated margin."
+  fi
+fi
 mark_done "secrets_and_configs"
 
 if [[ "$CHANGE_MODE" -eq 1 && -f "$STATE_DIR/.installed" ]]; then
@@ -483,10 +502,24 @@ fi
 sed "s|__TERM_CMD__|$TERM_CMD|g" "$REPO_DIR/dashboard/ftdash-arena.desktop.template" > "$HOME/.config/autostart/ftdash-arena.desktop"
 chmod +x "$HOME/.config/autostart/ftdash-arena.desktop"
 
+SCORE_TERM_CMD="x-terminal-emulator -e $HOME/.local/bin/ftdash-rsi"
+if command -v xfce4-terminal >/dev/null 2>&1; then
+  SCORE_TERM_CMD="xfce4-terminal --maximize --hide-menubar --title='FreqAI Arena Score Table' -e $HOME/.local/bin/ftdash-rsi"
+elif command -v gnome-terminal >/dev/null 2>&1; then
+  SCORE_TERM_CMD="gnome-terminal --maximize -- $HOME/.local/bin/ftdash-rsi"
+elif command -v konsole >/dev/null 2>&1; then
+  SCORE_TERM_CMD="konsole -e $HOME/.local/bin/ftdash-rsi"
+fi
+sed "s|__TERM_CMD__|$SCORE_TERM_CMD|g" "$REPO_DIR/dashboard/ftdash-rsi.desktop.template" > "$HOME/.config/autostart/ftdash-rsi.desktop"
+chmod +x "$HOME/.config/autostart/ftdash-rsi.desktop"
+
 DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
 mkdir -p "$DESKTOP_DIR"
 "$FREQTRADE_DIR/.venv/bin/python" "$REPO_DIR/scripts/write_desktop_shortcut.py" --repo-dir "$REPO_DIR" --desktop-dir "$DESKTOP_DIR"
+cp -a "$HOME/.config/autostart/ftdash-rsi.desktop" "$DESKTOP_DIR/FreqAI-Arena-Score-Table.desktop"
+chmod +x "$DESKTOP_DIR/FreqAI-Arena-Score-Table.desktop"
 echo "[OK]   Installed Desktop shortcut: $DESKTOP_DIR/Start-FreqAI-Arena.desktop"
+echo "[OK]   Installed score table shortcut: $DESKTOP_DIR/FreqAI-Arena-Score-Table.desktop"
 
 if [[ "$SKIP_LINGER" -eq 0 ]] && command -v loginctl >/dev/null 2>&1; then
   loginctl enable-linger "$USER" 2>/dev/null || sudo loginctl enable-linger "$USER" 2>/dev/null || echo "[WARN] Could not enable linger automatically; run: sudo loginctl enable-linger $USER"
@@ -504,6 +537,13 @@ if [[ "$SKIP_SYSTEMD" -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && system
   for t in bnb-fee-keeper.timer freqtrade-arena-weekly.timer freqtrade-ft20-retrain.timer freqtrade-snapshot.timer; do
     systemctl --user enable --now "$t"
   done
+  if [[ "${SOUND_ENABLED_JSON:-0}" == "1" ]]; then
+    systemctl --user enable --now freqtrade-arena-sound.service
+    echo "[OK]   Optional open/close sounds enabled at 20% volume."
+  else
+    systemctl --user disable --now freqtrade-arena-sound.service 2>/dev/null || true
+    echo "[INFO] Open/close sounds are off. Enable them later by re-running setup and answering yes."
+  fi
   echo "[OK]   Enabled core services & timers (including Sunday 23:00 weekly Arena retest). The trading bot stays stopped until the initial Arena test selects a winner."
 else
   echo "[INFO] Skipping live systemctl --user calls (--skip-systemd or no user bus)."

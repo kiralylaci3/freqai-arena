@@ -16,8 +16,8 @@ A **FreqAI Arena** egy saját kriptós tesztrendszer és kereskedőbot-csomag **
   - Stratégia: generikus `GrokArenaFuturesGenericV1` (dinamikusan tölti az `active_winner_futures.json` alapján mind a 12 saját stratégia × 6 AI-modell × 3 kilépés bármelyikét)
   - AI-szűrő és kilépés: a friss teszt győztese választja ki a 6 modell és a 3 kilépés közül; a kilépés 3 másodpercenként ellenőriz, legfeljebb 72 órás tartással.
 - **Automatikus heti Aréna-újrateszt (`freqtrade-arena-weekly.timer`, minden vasárnap 23:00):** 330 napos kiválasztási + legutóbbi 90 napos ellenőrző ablakon újraversenyezteti mind a 12 stratégiát. A friss piaci adatot csak a koordinátor gép olvassa; a távoli Windows és Linux workerek a kiértékelést gyorsítják, de extract munkát nem kapnak. Győztest csak a kódolt szabályok teljesülése esetén vált, a választott módban (**Local demo**, **Binance demo** vagy **LIVE**). Hibás vagy félbeszakadt teszt megtartja az aktuális győztest; váltáskor a nyitott pozíciókat nem zárja le erőszakkal, hiba esetén automatikusan visszaáll (rollback).
-  - Pénzkezelés: 1× tőkeáttétel (Long + Short, isolated), 20 top USDC Futures pár, az egyenleg 97%-a, legfeljebb 4 nyitott pozíció (egyenként 24,25%).
-- Az első kérdés: **Trade on a demo account?** Alapértelmezés: igen. Ha nem, **LIVE** kereskedés következik, `LIVE` begépelésével. Egyszerre csak egy mód botja futhat.
+  - Pénzkezelés: 1× tőkeáttétel (Long + Short), 39 USDC Futures pár (köztük BTC), az egyenleg 97%-a, legfeljebb 4 nyitott pozíció (egyenként 24,25%). Demo és egyszeres eszközös (single-asset) számla: isolated margin. Credits Trading Mode (`multiAssetsMargin` true): cross margin, `proxy_coin` BNFCR, `stake_currency` USDC, plusz a BNFCR egyenlegjavítás.
+- Az első kérdés: **Trade on a demo account?** Alapértelmezés: igen. Ha nem, **LIVE** kereskedés következik, `LIVE` begépelésével. Egyszerre csak egy mód botja futhat. **Két élő bot soha ne fusson ugyanazon a számlán.**
 - **A szerver egyedül is mindent elvégez** (kereskedés, adatbázis, koordinálás, tesztek, havi AI-újratanítás, automatikus indulás újraindítás után). A helyi hálózaton lévő Windows és Linux gépek csak gyorsítják a teszteket, de sosem kötelezőek.
 
 > **Őszinte megjegyzés az eredményekről:** A múltbeli teszt eredménye (kiválasztási időszak: +20,50%, ellenőrző hónapok: +16,25%, 5,85% visszaesés) túlnyomórészt eső piacon, short pozíciókkal született. **Valós pénzes (LIVE) eredmény még nincs. Ez nem pénzügyi tanácsadás.**
@@ -42,7 +42,24 @@ A telepítő és az ellenőrző program minden üzenetet **egyszerű angol nyelv
    - ha igen: `Local demo or Binance demo?` — Local demo alapból 5000 USDC szimulált egyenleg, kulcs nélkül; Binance demo kulcs + titok (rejtett)
    - ha nem: figyelmeztetés, pontosan `LIVE` begépelése, majd élő kulcs + titok
    - kulcsos módnál: `Type YES to confirm the old server is turned off`
+   - opcionális: nyitás/zárás hang 20% hangerőn (alap: nem)
 5. Ezután jön az adatletöltés és a friss Aréna-teszt. Kis 2 magos szerveren a teszt nagyjából **30–40 perc** (becslés), plusz az adatletöltés és a tanítás.
+
+#### Credits Trading Mode (élő Binance számla)
+A telepítő a LIVE kulcs ellenőrzésekor **csak olvasó** hívással lekéri a `GET /fapi/v1/multiAssetsMargin` választ. Nem kapcsolja át a számlát, és nem küld megbízást.
+- Ha `multiAssetsMargin` true: a bot **cross** margint, **BNFCR** proxyt és **USDC** piacokat használ, és a venv-be települ a BNFCR egyenlegjavítás. Enélkül a bot isolated móddal el sem indul (`Multi-Asset Mode is not supported by freqtrade`), a ccxt 4.5.98 pedig a 0 `updateTime` miatt eldobhatja a BNFCR sort, így a szabad egyenleg 0-nak látszik.
+- Ha a számla egyszeres eszközös (single-asset), és a demo módokban: megmarad az **isolated** margin, BNFCR javítás nélkül.
+- Hedge Mode esetén a telepítő megáll: a Freqtrade One-way Mode-ot vár. A módot a Binance felületen kell átállítani.
+
+#### 39 USDC futures pár, BTC megjegyzés
+A kereskedési whitelist a 39 USDC-M párt tartalmazza, BTC-vel együtt. A BTC futures lépésköz **0,001**, a minimum megbízás **50 USDC**, ezért kis slotra a BTC megbízás csak akkor megy át, ha a BTC árfolyam legalább **50 000**. A BTC megbízás méretét a csomag **nem növeli**.
+
+#### Modellpontszám-tábla és kézi nyitás
+A `FreqAI Arena Score Table` ablak angolul mutatja a figyelt coinok modellpontját és RSI-jét. Gyakorláshoz: `ftdash-rsi --dry` — a kattintás működik, megbízás nem megy ki.
+Minden coin, amelyik még nincs nyitva, kattintható ▶ ikont kap. A megerősítésnek két választása van: **START** vagy **CANCEL**. Az irányt a bot választja (4 órás trend, ha nincs tiszta trend, a jobb modellpont). START a `POST /forceenter` hívást küldi `entry_tag=force_entry` értékkel; a méret, a stop, a kilépés, a 72 órás limit és a max. 4 pozíció a bottól jön. A megerősítés 30 másodperc után magától megszakad, és véd a dupla kattintás ellen. `force_entry_enable` true, a force-entry megbízás market.
+
+#### Nyitás/zárás hang
+Opcionális. Bekapcsolva a szerver 20% hangerőn jelez, amikor pozíció nyílik vagy zárul.
 
 #### Mit csinál a telepítő automatikusan?
 1. **Előellenőrzés (Preflight):** ellenőrzi az operációs rendszert, processzor-architektúrát, RAM-ot, szabad tárhelyet, internetkapcsolatot, portokat (`5432`, `8080`, `8091`) és a már telepített programokat.
@@ -59,7 +76,7 @@ A telepítő és az ellenőrző program minden üzenetet **egyszerű angol nyelv
   - `Do you have an encrypted backup file (.tar.gz.enc) to restore? [y/N]:` *(Van-e titkosított mentésfájlod visszaállításhoz?)*
   - Ha nincs, rejtett bevitellel bekéri a Binance Demo API kulcsot és titkos kulcsot (`Binance DEMO API Key:`, `Binance DEMO API Secret:`), a helyi adatbázis- és WebUI-jelszavakat pedig magától legenerálja.
 - **Kettős kereskedés elleni biztonsági megerősítés:** a demo bot indítása előtt rákérdez:
-  - `Type YES to confirm the old server is turned off (or press Enter to leave demo bot stopped):` *(Írd be, hogy `YES`, ha biztosan ki van kapcsolva a régi szerver; különben Enterrel leállítva marad a demo bot, hogy két gép soha ne kereskedjen egyszerre ugyanazon a számlán).*
+  - `Type YES to confirm the old server is turned off (or press Enter to leave demo bot stopped):` *(Írd be, hogy `YES`, ha biztosan ki van kapcsolva a régi szerver; különben Enterrel leállítva marad a bot. Két élő bot soha ne fusson ugyanazon a számlán).*
 - **Tailscale bejelentkezés (távoli eléréshez):** telepítés után egyszer futtasd:
   ```bash
   sudo tailscale up
@@ -211,8 +228,8 @@ Ha hasznosnak találod a projektet, az alábbi nyilvános címeken önkéntesen 
   - Strategy: generic `GrokArenaFuturesGenericV1` (dynamically loads any of the 12 own strategies × 6 AI models × 3 exit modes from `active_winner_futures.json`)
   - AI filter and exit: chosen by the fresh test winner from the 6 models and 3 exits; exits are checked every 3 seconds, with a 72-hour max hold.
 - **Automatic weekly Arena retest (`freqtrade-arena-weekly.timer`, every Sunday 23:00):** re-evaluates all 12 strategies across a rolling 330-day selection window + latest 90-day check window. Fresh market data is read only on the coordinator machine. Remote Windows and Linux workers may speed up evaluation, but they do not receive extract jobs. Replaces the winner only when the coded rules are met, in the chosen mode (**Local demo**, **Binance demo**, or **LIVE**). A failed or incomplete run keeps the current winner; open positions are never force-closed on a switch, and any health failure triggers automatic rollback.
-  - Position sizing: 1× leverage (Long + Short, isolated), top 20 USDC Futures pairs, 97% of USDC balance, max 4 open trades (24.25% each).
-- The first question is **Trade on a demo account?** (default yes). Answering no starts the LIVE path, which requires typing `LIVE` exactly. Only one mode's bot may run at a time.
+  - Position sizing: 1× leverage (Long + Short), 39 USDC Futures pairs (including BTC), 97% of balance, max 4 open trades (24.25% each). Demo and ordinary single-asset accounts keep isolated margin. Credits Trading Mode (`multiAssetsMargin` true) uses cross margin, `proxy_coin` BNFCR, `stake_currency` USDC, and the BNFCR balance fix.
+- The first question is **Trade on a demo account?** (default yes). Answering no starts the LIVE path, which requires typing `LIVE` exactly. Only one mode's bot may run at a time. **Two live bots must never run on the same account.**
 - **The server always works on its own** (trading, database, job coordination, tests, monthly AI retraining, automatic startup after reboot). Additional Windows and Linux machines on your LAN/Tailscale only speed up tests and are never required.
 
 > **Honest note on backtest results:** Backtest numbers (+20.50% selection period, +16.25% held-out months, 5.85% drawdown) were achieved mainly via shorts during a falling market. **There is no real-money (LIVE) track record yet. This is not financial advice.**
@@ -237,7 +254,24 @@ All installer, startup, backup/restore, worker, and verification messages are pr
    - if yes: `Local demo or Binance demo?` — Local demo uses a simulated wallet (default 5000 USDC) and needs no API keys; Binance demo asks for the demo key and secret (hidden)
    - if no: a live-money warning, type `LIVE` exactly, then the live key and secret
    - for keyed modes: `Type YES to confirm the old server is turned off`
+   - optional: open/close sounds at 20% volume (default no)
 5. Then market data is downloaded and the fresh Arena test runs. On a small 2-core server the test is roughly **30–40 minutes** (an estimate), plus data download and training.
+
+#### Credits Trading Mode (live Binance account)
+When LIVE keys are checked, the installer makes a **read-only** `GET /fapi/v1/multiAssetsMargin` call. It never switches the account mode and never places an order.
+- If `multiAssetsMargin` is true, the bot uses **cross** margin, **BNFCR** as `proxy_coin`, **USDC** markets, and installs the BNFCR balance fix in the venv. Without that, isolated margin fails at startup with `Multi-Asset Mode is not supported by freqtrade`, and ccxt 4.5.98 can drop the BNFCR row while `updateTime` is 0, so free balance reads as 0.
+- An ordinary single-asset account and both demo modes keep **isolated** margin and do not install the BNFCR fix.
+- Hedge Mode stops setup: Freqtrade needs One-way Mode. Change that on Binance yourself.
+
+#### 39 USDC futures coins and the BTC note
+The trading whitelist contains the 39 USDC-M pairs, including BTC. BTC futures step size is **0.001** and the minimum order is **50 USDC**, so with a small slot a BTC order only passes when the BTC price is at least **50,000**. The package does **not** increase the BTC order size.
+
+#### Model score table and manual entry
+The `FreqAI Arena Score Table` window shows model scores and RSI in English. Practice mode: `ftdash-rsi --dry` — clicks work, no order is sent.
+Each coin that is not already open has a clickable ▶ icon. Confirmation has only two choices: **START** or **CANCEL**. The bot chooses long or short (4h trend, or if there is no clear trend, the side with the better model score) and the confirmation shows that direction. START sends `POST /forceenter` with `entry_tag=force_entry`, so size, stop, exit, the 72 h limit and the max 4 positions all come from the bot. Confirmation auto-cancels after 30 seconds and ignores double clicks. `force_entry_enable` is true and force-entry orders are market orders.
+
+#### Open/close sound
+Optional. When enabled, the server plays a short sound at 20% volume when a position opens or closes.
 
 #### What the installer does automatically
 1. **Preflight checks:** checks OS version, CPU architecture, RAM, free disk space, internet reachability, required ports (`5432`, `8080`, `8091`), and already-installed components.
@@ -255,7 +289,7 @@ All installer, startup, backup/restore, worker, and verification messages are pr
   - Without a backup, it prompts for your Binance Demo API key and secret with hidden input (`Binance DEMO API Key:`, `Binance DEMO API Secret:`) and automatically generates fresh local passwords for PostgreSQL and FreqUI.
 - **Double-trading safety confirmation:** before starting the demo bot, it asks:
   - `Type YES to confirm the old server is turned off (or press Enter to leave demo bot stopped):`
-  - This prevents two servers from ever trading the same Binance account simultaneously.
+  - This prevents two servers from ever trading the same Binance account simultaneously. Two live bots must never run on one account.
 - **Tailscale login (for remote access):** after install, run once:
   ```bash
   sudo tailscale up

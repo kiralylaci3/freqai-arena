@@ -1,0 +1,15 @@
+[Unit]
+Description=FreqAI Arena optional open/close trade sounds
+After=network-online.target freqtrade-arena.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/freqtrade
+ExecStart=%h/freqtrade/.venv/bin/python %h/freqtrade/trade_sound.py
+Restart=always
+RestartSec=10
+Environment=TRADE_SOUND_VOLUME=20%
+
+[Install]
+WantedBy=default.target

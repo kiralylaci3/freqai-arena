@@ -53,28 +53,50 @@
       }
     },
     "pair_whitelist": [
+      "1000BONK/USDC:USDC",
       "1000PEPE/USDC:USDC",
+      "1000SHIB/USDC:USDC",
       "AAVE/USDC:USDC",
       "ADA/USDC:USDC",
+      "ARB/USDC:USDC",
       "AVAX/USDC:USDC",
       "BCH/USDC:USDC",
+      "BIO/USDC:USDC",
       "BNB/USDC:USDC",
+      "BOME/USDC:USDC",
       "BTC/USDC:USDC",
+      "CRV/USDC:USDC",
+      "DATAIP/USDC:USDC",
       "DOGE/USDC:USDC",
       "ENA/USDC:USDC",
       "ETH/USDC:USDC",
+      "ETHFI/USDC:USDC",
       "FIL/USDC:USDC",
+      "HBAR/USDC:USDC",
+      "HYPE/USDC:USDC",
+      "KAITO/USDC:USDC",
       "LINK/USDC:USDC",
       "LTC/USDC:USDC",
       "NEAR/USDC:USDC",
+      "NEO/USDC:USDC",
+      "ORDI/USDC:USDC",
+      "PENGU/USDC:USDC",
       "SOL/USDC:USDC",
       "SUI/USDC:USDC",
+      "TIA/USDC:USDC",
+      "TRUMP/USDC:USDC",
+      "TRX/USDC:USDC",
       "UNI/USDC:USDC",
+      "WIF/USDC:USDC",
       "WLD/USDC:USDC",
+      "WLFI/USDC:USDC",
       "XRP/USDC:USDC",
       "ZEC/USDC:USDC"
     ],
-    "pair_blacklist": []
+    "pair_blacklist": [
+      "(U|USDT|FDUSD|TUSD|USDP|DAI|BUSD|EUR|EURI|AEUR|EURC|GBP|AUD|TRY|BRL|JPY|USD1|RLUSD|USDE|XUSD|USDG|BFUSD|PAXG|XAUT|WBTC|BETH|WBETH|STETH|BNSOL|SOXL)/.*",
+      ".*(UP|DOWN|BEAR|BULL)/.*"
+    ]
   },
   "pairlists": [
     {
@@ -98,5 +120,6 @@
   "initial_state": "running",
   "internals": {
     "process_throttle_secs": 3
-  }
+  },
+  "force_entry_enable": true
 }

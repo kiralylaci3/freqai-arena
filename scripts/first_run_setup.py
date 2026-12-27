@@ -96,13 +96,25 @@ def prompt_keys(mode: str) -> tuple[str, str]:
         result = vk.validate_keys(mode, key, secret)
         if result.get("ok"):
             if mode == "live":
-                plan = vk.plan_live_pairs(float(result.get("futures_usdc") or 0.0), "live")
+                screen(result.get("account_mode_message") or (
+                    "Credits Trading Mode detected." if result.get("credit_mode")
+                    else "Single-asset futures account detected. Isolated margin will be used."
+                ))
+                plan = vk.plan_live_pairs(
+                    float(result.get("futures_usdc") or 0.0),
+                    "live",
+                    credit_mode=bool(result.get("credit_mode")),
+                )
                 screen(plan["message"])
                 if plan.get("excluded"):
-                    screen("Excluded pairs that cannot meet the minimum order value: " + ", ".join(plan["excluded"]))
+                    screen(
+                        "Pairs that may not meet the minimum order value at the current slot size "
+                        "(they stay on the whitelist; BTC order size is not increased): "
+                        + ", ".join(plan["excluded"])
+                    )
                 if not plan.get("ok"):
                     screen("[FAIL] " + plan["message"])
-                    screen("The API key was accepted. Add USDC to the Futures wallet, then start again. The key will not be requested again unless validation fails.")
+                    screen("The API key was accepted. Add funds to the Futures wallet, then start again. The key will not be requested again unless validation fails.")
                     raise SystemExit(2)
                 result["live_plan"] = plan
             screen("[OK]   " + result["message"])
@@ -146,13 +158,15 @@ def choose_mode_interactive() -> dict:
                 screen("LIVE was not typed exactly. Returning to the mode question.")
                 continue
             key, secret = prompt_keys("live")
-            plan = getattr(prompt_keys, "last_result", {}).get("live_plan") or {}
+            last = getattr(prompt_keys, "last_result", {}) or {}
+            plan = last.get("live_plan") or {}
             return {
                 "mode": "live",
                 "key": key,
                 "secret": secret,
                 "dry_run_wallet": 5000.0,
                 "live_plan": plan,
+                "credit_mode": bool(last.get("credit_mode")),
             }
         screen("Please answer yes or no.")
 
@@ -164,9 +178,21 @@ def confirm_old_server(mode: str, non_interactive: bool, already: bool) -> bool:
         return True
     if non_interactive:
         return False
-    screen("SAFETY CHECK: Two servers must NEVER trade the same exchange account at the same time.")
+    screen("SAFETY CHECK: Two live bots must NEVER run on the same exchange account at the same time.")
     ans = ask("Type YES to confirm the old server is turned off (or press Enter to leave the bot stopped)")
     return ans == "YES"
+
+
+def ask_sound(non_interactive: bool, already: bool | None, flag: bool) -> bool:
+    if flag:
+        return True
+    if already is True:
+        return True
+    if non_interactive:
+        return bool(already)
+    screen("Optional: play a short sound at 20% volume when a position opens or closes?")
+    ans = ask("Enable open/close sounds? yes or no", "no").lower()
+    return ans in ("y", "yes", "1")
 
 
 def apply_mode(choice: dict) -> None:
@@ -174,6 +200,7 @@ def apply_mode(choice: dict) -> None:
     wallet = float(choice.get("dry_run_wallet") or 5000.0)
     pairs = None
     slots = 4
+    credit_mode = bool(choice.get("credit_mode")) and mode == "live"
     if mode == "live":
         plan = choice.get("live_plan") or {}
         if plan.get("pairs"):
@@ -182,12 +209,14 @@ def apply_mode(choice: dict) -> None:
         write_secret(SECRETS_DIR / "binance_live.env", choice["key"], choice["secret"], live=True)
     elif mode == "binance_demo":
         write_secret(SECRETS_DIR / "binance_demo.env", choice["key"], choice["secret"], live=False)
-    tm.write_mode_config(mode, wallet, pairs, slots)
+    tm.write_mode_config(mode, wallet, pairs or tm.ARENA_PAIRS, slots, credit_mode=credit_mode)
     data = tm.load_mode()
     data.update({
         "mode": mode,
         "dry_run_wallet": wallet,
         "confirm_old_off": bool(choice.get("confirm_old_off")),
+        "credit_mode": credit_mode,
+        "sound_enabled": bool(choice.get("sound_enabled")),
     })
     if mode == "live" and choice.get("live_plan"):
         data["live_plan"] = {
@@ -195,6 +224,41 @@ def apply_mode(choice: dict) -> None:
             "pairs": choice["live_plan"].get("pairs"),
         }
     tm.save_mode(data)
+    tm.apply_bnfcr_balance_fix(credit_mode)
+
+
+def refresh_existing_mode(existing: dict) -> None:
+    """Upgrade an already chosen mode to the 39-coin whitelist and detected live margin settings."""
+    mode = existing.get("mode")
+    if mode not in tm.VALID_MODES:
+        return
+    credit_mode = False
+    if mode == "live":
+        key, secret = read_secret(SECRETS_DIR / "binance_live.env")
+        if key and secret:
+            result = vk.validate_keys("live", key, secret)
+            if result.get("ok"):
+                credit_mode = bool(result.get("credit_mode"))
+                screen("[OK]   " + (result.get("account_mode_message") or "Live account mode checked."))
+            else:
+                credit_mode = bool(existing.get("credit_mode"))
+                screen("[WARN] Could not re-check the live account mode; keeping the last detected setting.")
+        else:
+            credit_mode = bool(existing.get("credit_mode"))
+    existing["credit_mode"] = credit_mode
+    tm.save_mode(existing)
+    path = tm.config_path(mode)
+    if path.exists():
+        tm.ensure_config_trading_blocks(path, mode, credit_mode=credit_mode)
+    else:
+        tm.write_mode_config(
+            mode,
+            float(existing.get("dry_run_wallet") or 5000.0),
+            tm.ARENA_PAIRS,
+            4,
+            credit_mode=credit_mode,
+        )
+    tm.apply_bnfcr_balance_fix(credit_mode)
 
 
 def restore_mode_policy(previous: dict) -> dict:
@@ -216,6 +280,7 @@ def main() -> int:
     ap.add_argument("--live-key-file")
     ap.add_argument("--dry-run-wallet", type=float, default=5000.0)
     ap.add_argument("--confirm-old-server-off", action="store_true")
+    ap.add_argument("--enable-sound", action="store_true")
     ap.add_argument("--restore-keep-demo-mode", action="store_true")
     args = ap.parse_args()
 
@@ -230,7 +295,14 @@ def main() -> int:
             ok = confirm_old_server(existing["mode"], args.non_interactive, args.confirm_old_server_off)
             existing["confirm_old_off"] = ok
             tm.save_mode(existing)
-        result = {"mode": existing.get("mode"), "confirm_old_off": bool(existing.get("confirm_old_off")), "reused": True}
+        refresh_existing_mode(existing)
+        result = {
+            "mode": existing.get("mode"),
+            "confirm_old_off": bool(existing.get("confirm_old_off")),
+            "credit_mode": bool(tm.load_mode().get("credit_mode")),
+            "sound_enabled": bool(tm.load_mode().get("sound_enabled")),
+            "reused": True,
+        }
         (STATE_DIR / "last_setup.json").write_text(json.dumps(result) + "\n", encoding="utf-8")
         print(json.dumps(result))
         return 0
@@ -252,11 +324,27 @@ def main() -> int:
             if not result.get("ok"):
                 screen("[FAIL] " + result.get("message", "Live key validation failed."))
                 return 2
-            plan = vk.plan_live_pairs(float(result.get("futures_usdc") or 0.0), "live")
+            plan = vk.plan_live_pairs(
+                float(result.get("futures_usdc") or 0.0),
+                "live",
+                credit_mode=bool(result.get("credit_mode")),
+            )
             if not plan.get("ok"):
                 screen("[FAIL] " + plan["message"])
                 return 2
-            choice = {"mode": "live", "key": key, "secret": secret, "dry_run_wallet": args.dry_run_wallet, "live_plan": plan}
+            screen(result.get("message", "API key accepted."))
+            if result.get("credit_mode"):
+                screen("[OK]   Credits Trading Mode: cross margin, BNFCR collateral, USDC markets.")
+            else:
+                screen("[OK]   Single-asset account: isolated margin.")
+            choice = {
+                "mode": "live",
+                "key": key,
+                "secret": secret,
+                "dry_run_wallet": args.dry_run_wallet,
+                "live_plan": plan,
+                "credit_mode": bool(result.get("credit_mode")),
+            }
         elif args.binance_demo:
             if not args.demo_key_file:
                 screen("[FAIL] Non-interactive Binance demo requires --demo-key-file.")
@@ -278,11 +366,16 @@ def main() -> int:
     choice["confirm_old_off"] = confirm_old_server(
         choice["mode"], args.non_interactive, args.confirm_old_server_off or bool(existing.get("confirm_old_off"))
     )
+    choice["sound_enabled"] = ask_sound(
+        args.non_interactive, existing.get("sound_enabled"), args.enable_sound
+    )
     apply_mode(choice)
     result = {
         "mode": choice["mode"],
         "confirm_old_off": bool(choice["confirm_old_off"]),
         "dry_run_wallet": choice.get("dry_run_wallet"),
+        "credit_mode": bool(choice.get("credit_mode")),
+        "sound_enabled": bool(choice.get("sound_enabled")),
         "reused": False,
     }
     STATE_DIR.mkdir(parents=True, exist_ok=True)

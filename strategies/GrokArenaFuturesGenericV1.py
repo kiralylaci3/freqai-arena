@@ -297,6 +297,9 @@ class GrokArenaFuturesGenericV1(IStrategy):
         for p in pairs:
             out.append((p, "4h"))
             out.append((p, "15m"))
+        if not any(p.startswith("BTC/") for p in pairs):
+            out.append(("BTC/USDC:USDC", "1h"))
+            out.append(("BTC/USDC:USDC", "4h"))
         return out
 
     def leverage(
@@ -313,7 +316,7 @@ class GrokArenaFuturesGenericV1(IStrategy):
         return 1.0
 
     def _ensure_cross_sectional_context(self, latest_ct: int) -> None:
-        """Compute BTC references and 20-pair cross-sectional ranks once per closed 1h candle."""
+        """Compute BTC references and whitelist cross-sectional ranks once per closed 1h candle."""
         if self._cs_cache_key == latest_ct and self._cs_cache_df is not None:
             return
         if not self.dp:
@@ -344,8 +347,11 @@ class GrokArenaFuturesGenericV1(IStrategy):
             )
             self._btc4_ref = b4[["close_time", "btc_regime"]].sort_values("close_time")
 
+        cs_pairs = list(wl)
+        if btc_pair not in cs_pairs:
+            cs_pairs.append(btc_pair)
         cs_parts = []
-        for p in wl:
+        for p in cs_pairs:
             pdf = self.dp.get_pair_dataframe(p, "1h")
             if pdf is None or len(pdf) == 0:
                 continue

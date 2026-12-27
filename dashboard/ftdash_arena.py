@@ -17,12 +17,14 @@ from rich.table import Table
 from rich.text import Text
 
 TZ = ZoneInfo("Europe/Budapest")
+FREQTRADE_DIR = os.environ.get("FREQTRADE_DIR", os.path.expanduser("~/freqtrade"))
+STATE_DIR = os.environ.get("STATE_DIR", os.path.expanduser("~/.local/share/freqai-arena"))
 def _active_config_path():
-    mode_file = os.path.expanduser("~/.local/share/freqai-arena/trading_mode.json")
+    mode_file = os.path.join(STATE_DIR, "trading_mode.json")
     mapping = {
-        "local_demo": os.path.expanduser("~/freqtrade/user_data/config_arena_local_demo.json"),
-        "binance_demo": os.path.expanduser("~/freqtrade/user_data/config_arena_futures.json"),
-        "live": os.path.expanduser("~/freqtrade/user_data/config_arena_live.json"),
+        "local_demo": os.path.join(FREQTRADE_DIR, "user_data", "config_arena_local_demo.json"),
+        "binance_demo": os.path.join(FREQTRADE_DIR, "user_data", "config_arena_futures.json"),
+        "live": os.path.join(FREQTRADE_DIR, "user_data", "config_arena_live.json"),
     }
     try:
         import json as _json
@@ -31,7 +33,8 @@ def _active_config_path():
             return mapping[mode]
     except Exception:
         pass
-    return next((p for p in (os.path.expanduser("~/freqtrade/user_data/config_arena_futures.json"), os.path.expanduser("~/freqtrade/user_data/config_arena.json")) if os.path.exists(p)), os.path.expanduser("~/freqtrade/user_data/config_arena_futures.json"))
+    fallback = os.path.join(FREQTRADE_DIR, "user_data", "config_arena_futures.json")
+    return next((p for p in (fallback, os.path.join(FREQTRADE_DIR, "user_data", "config_arena.json")) if os.path.exists(p)), fallback)
 
 CFG_PATH = _active_config_path()
 
@@ -149,7 +152,7 @@ def build_dashboard(base, auth):
     mode_name = "Local demo" if dry else "Binance demo"
     try:
         import json as _json
-        mode = _json.load(open(os.path.expanduser("~/.local/share/freqai-arena/trading_mode.json"), encoding="utf-8")).get("mode")
+        mode = _json.load(open(os.path.join(STATE_DIR, "trading_mode.json"), encoding="utf-8")).get("mode")
         mode_name = {"local_demo": "Local demo", "binance_demo": "Binance demo", "live": "LIVE"}.get(mode, mode_name)
     except Exception:
         pass
