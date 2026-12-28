@@ -1,11 +1,19 @@
 [Unit]
-Description=Legacy unused live unit (FreqAI Arena runs live through freqtrade-arena.service)
+Description=Freqtrade Arena LIVE Bot (Binance USD-M Futures, GrokArenaFuturesGenericV1)
 After=network-online.target
+Wants=network-online.target
 
 [Service]
-Type=oneshot
-ExecStart=/bin/false
-RemainAfterExit=no
+Type=simple
+WorkingDirectory=%h/freqtrade
+EnvironmentFile=%h/.config/freqai-secrets/binance_live.env
+ExecStart=%h/freqtrade/.venv/bin/freqtrade trade --config %h/freqtrade/user_data/config_arena_live.json --strategy GrokArenaFuturesGenericV1
+Restart=always
+RestartSec=15
+Nice=12
+Environment=OMP_NUM_THREADS=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
 
 [Install]
 WantedBy=default.target

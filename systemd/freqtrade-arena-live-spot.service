@@ -1,0 +1,19 @@
+[Unit]
+Description=Freqtrade Arena LIVE Spot Long-Only Bot (Binance Spot USDC, GrokArenaSpotGenericV1)
+After=network-online.target freqtrade-arena-live.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/freqtrade
+EnvironmentFile=%h/.config/freqai-secrets/binance_live.env
+ExecStart=%h/freqtrade/.venv/bin/freqtrade trade --config %h/freqtrade/user_data/config_arena_live_spot.json --strategy GrokArenaSpotGenericV1
+Restart=always
+RestartSec=15
+Nice=12
+Environment=OMP_NUM_THREADS=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
+
+[Install]
+WantedBy=default.target

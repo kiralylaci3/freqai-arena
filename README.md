@@ -2,6 +2,10 @@
 
 [Magyar](#magyar) | [English](#english)
 
+> **Figyelmeztetés (HU):** Ez egy személyes / hobbi projekt. **Mindenki a saját felelősségére használja.** Nem pénzügyi tanácsadás; a kriptokereskedés tőkevesztéssel járhat, a szoftverre semmilyen garancia nincs. Ha valaki támogatni szeretné a fejlesztést, azért hálás vagyok: **[PayPal (paypal.me/palffylaszlo)](https://paypal.me/palffylaszlo)** (további lehetőségek lent a [Támogatás](#támogatás) résznél).
+>
+> **Disclaimer (EN):** This is a personal / hobby project. **Everyone uses it at their own risk.** This is not financial advice; cryptocurrency trading involves substantial risk of loss, and this software is provided with no warranty. If you'd like to support development, I'm grateful: **[PayPal (paypal.me/palffylaszlo)](https://paypal.me/palffylaszlo)** (see also [Donations](#donations) below).
+
 ---
 
 <a id="magyar"></a>
@@ -9,18 +13,28 @@
 
 ### Mi ez a projekt?
 
-A **FreqAI Arena** egy saját kriptós tesztrendszer és kereskedőbot-csomag **Ubuntu asztali (Desktop) szerverre**:
-- **12 saját stratégia** versenyez egymással **6 AI-modellel** és **3 kilépési szabállyal** elosztott tesztelésben.
-- Az első indításkor a gép **friss, teljes Aréna-tesztet** futtat, és csak **ennek a tesztnek a győztesét** indítja. A repóban lévő korábbi győztes nem kap előnyt.
-- A kiválasztott győztest a **8080-as porton** futtatja a választott mód botja (**Local demo**, **Binance demo** vagy **LIVE**):
-  - Stratégia: generikus `GrokArenaFuturesGenericV1` (dinamikusan tölti az `active_winner_futures.json` alapján mind a 12 saját stratégia × 6 AI-modell × 3 kilépés bármelyikét)
-  - AI-szűrő és kilépés: a friss teszt győztese választja ki a 6 modell és a 3 kilépés közül; a kilépés 3 másodpercenként ellenőriz, legfeljebb 72 órás tartással.
-- **Automatikus heti Aréna-újrateszt (`freqtrade-arena-weekly.timer`, minden vasárnap 23:00):** 330 napos kiválasztási + legutóbbi 90 napos ellenőrző ablakon újraversenyezteti mind a 12 stratégiát. A friss piaci adatot csak a koordinátor gép olvassa; a távoli Windows és Linux workerek a kiértékelést gyorsítják, de extract munkát nem kapnak. Győztest csak a kódolt szabályok teljesülése esetén vált, a választott módban (**Local demo**, **Binance demo** vagy **LIVE**). Hibás vagy félbeszakadt teszt megtartja az aktuális győztest; váltáskor a nyitott pozíciókat nem zárja le erőszakkal, hiba esetén automatikusan visszaáll (rollback).
-  - Pénzkezelés: 1× tőkeáttétel (Long + Short), 39 USDC Futures pár (köztük BTC), az egyenleg 97%-a, legfeljebb 4 nyitott pozíció (egyenként 24,25%). Demo és egyszeres eszközös (single-asset) számla: isolated margin. Credits Trading Mode (`multiAssetsMargin` true): cross margin, `proxy_coin` BNFCR, `stake_currency` USDC, plusz a BNFCR egyenlegjavítás.
-- Az első kérdés: **Trade on a demo account?** Alapértelmezés: igen. Ha nem, **LIVE** kereskedés következik, `LIVE` begépelésével. Egyszerre csak egy mód botja futhat. **Két élő bot soha ne fusson ugyanazon a számlán.**
-- **A szerver egyedül is mindent elvégez** (kereskedés, adatbázis, koordinálás, tesztek, havi AI-újratanítás, automatikus indulás újraindítás után). A helyi hálózaton lévő Windows és Linux gépek csak gyorsítják a teszteket, de sosem kötelezőek.
+A **FreqAI Arena** egy saját fejlesztésű, szétválasztott **LONG / SHORT** kriptós tesztrendszer és kereskedőbot-csomag **Ubuntu asztali (Desktop) szerverre**, két különálló stratégiával, saját pontozással, oldalazás-tiltással, elosztott heti Aréna-versennyel és közös tőkekoordinátorral:
 
-> **Őszinte megjegyzés az eredményekről:** A múltbeli teszt eredménye (kiválasztási időszak: +20,50%, ellenőrző hónapok: +16,25%, 5,85% visszaesés) túlnyomórészt eső piacon, short pozíciókkal született. **Valós pénzes (LIVE) eredmény még nincs. Ez nem pénzügyi tanácsadás.**
+- **Szétválasztott LONG / SHORT architektúra (Top 70 piac, nincs átfedés):**
+  - **SHORT rendszer (Binance USD-M Futures, 39 pár, port 8080):** `GrokArenaFuturesGenericV1` — kizárólag short irányú belépések, jelenlegi győztes: `s03_ema_trend_pullback` + **XGBoost** + lépcsős profitvétel (`stepped_tp`), belépési küszöb `0.60`, 1× tőkeáttétel.
+  - **LONG rendszer (Binance Spot USDC, 31 extra pár, port 8081):** `GrokArenaSpotGenericV1` — kizárólag long irányú belépések, jelenlegi győztes: `L05_vcp_breakout` (VCP kitörés) + magasabb idősíkú emelkedő trend szűrő (`coin_htf_up`) + `be_trail` kilépés.
+  - **Oldalazás-tiltás (`strategies/split_system_common.py`):** nem nyit új pozíciót egyik oldalon sem, ha **BTC ADX(14) < 20 ÉS a coin ADX(14) < 25**.
+- **Közös tőkekoordinátor és kockázatvédelem:**
+  - **`strategies/live_portfolio_coord.py`:** közös, legfeljebb **2 nyitott pozíció** a Spot és a Futures bot között (az egyenleg **97%-a**). Mind automata, mind kézi nyitás előtt automatikusan átmozgatja a tőkét a Binance Universal Transfer API-val (Futures ↔ Spot), zárás után és időzített üresjárati söpréssel visszaviszi a Futures számlára; sikertelen átutalás esetén hibabiztosan megszakítja a nyitást.
+  - **`strategies/daily_loss_limit.py`:** **2%-os napi (UTC) veszteségfék** — ha a napi realizált/nyitott veszteség eléri a 2%-ot, aznap nem nyit új pozíciót.
+  - **`arena/bnb_fee_keeper.py`:** automatikus BNB díj-utántöltő.
+- **Külön heti LONG és SHORT Aréna-verseny (`freqtrade-arena-weekly.timer`, vasárnap 23:00):**
+  - `arena/weekly_arena_retest.py` (short / futures) + `arena/weekly_arena_long.py` (long / spot) + `arena/switch_demo_winner.py` (`allow_live_weekly_swap` biztonsági zárral).
+  - Mindkét oldal külön versenyez; kihívó csak akkor váltja a győztest, ha költségek után mindkét tesztidőszakban jobb eredményt ér el, nagyobb visszaesés (drawdown) nélkül. Sikertelen teszt megtartja az aktuális győztest, nyitott pozíciót nem zár le erőszakkal, hiba esetén automatikusan visszaáll (rollback).
+- **Dashboardok és kutatórendszer:**
+  - `dashboard/ftdash_arena.py` (egyesített Futures + Spot pozíciók, P&L és megerősített kézi zárás) és `dashboard/ftdash_rsi.py` (Top 70 pontozótábla külön LONG/SHORT pontokkal, oldalazás-jelzéssel és megerősített kézi nyitással).
+  - `arena4/`: long-stratégia kutató keretrendszer (fázis-szkriptek + `arena4/evaluate.py` + `arena4/RESULTS.md` összefoglaló).
+- **AI modellek tanítása:** a bináris modellek (`*.joblib`, `*.cbm`, `*.pkl`) és a piaci adatok nincsenek a repóban; helyi tanításhoz futtasd az `arena/train_ft20_winner.py` vagy a teljes `arena/weekly_arena_retest.py` szkriptet.
+- **A szerver egyedül is mindent elvégez** (kereskedés, adatbázis, koordinálás, tesztek, automatikus indulás újraindítás után). A helyi hálózaton lévő Windows és Linux gépek opcionálisan gyorsítják a teszteket.
+
+> **Legutóbbi backtest összefoglaló (szétválasztott LONG / SHORT rendszer):**
+> - **16 walk-forward ablak:** **+155,7%** kumulált nettó eredmény, **14/16 pozitív ablak** (kiválasztási időszak: **+39,4%**, max. visszaesés 10,3%; ellenőrző időszak: **+62,6%**, max. visszaesés 7,0%).
+> - **Fontos megkötés:** Az oldalazás-tiltás ADX-határértékei ugyanezeken az adatokon (in-sample) lettek kiválasztva, ezért **az éles eredmény valószínűleg gyengébb lesz a backtestnél**. **Ez nem pénzügyi tanácsadás; mindenki saját felelősségére használja.**
 
 ---
 
@@ -205,9 +219,14 @@ Ezeket kizárólag a titkosított `./scripts/backup.sh` mentés őrzi.
 
 ---
 
+<a id="támogatás"></a>
 ### 6. Támogatás
 
-Ha hasznosnak találod a projektet, az alábbi nyilvános címeken önkéntesen támogathatod a fejlesztést (memo / tag nem szükséges):
+Ez egy személyes projekt — ha valaki támogatni szeretné a fejlesztést, azért hálás vagyok:
+
+- **PayPal:** [https://paypal.me/palffylaszlo](https://paypal.me/palffylaszlo)
+
+Kriptós támogatási címek (önkéntes, memo / tag nem szükséges):
 
 - **BTC (Bitcoin hálózat):** `16rAfN19aXy1jp71x1XWKeDM4YADZWvTan`
 - **ETH (Ethereum / ERC20 hálózat):** `0xa7bc2dc5bcc70813575aaed87f51eb4c56e1ca93`
@@ -223,18 +242,28 @@ Ha hasznosnak találod a projektet, az alábbi nyilvános címeken önkéntesen 
 
 ### What is this project?
 
-**FreqAI Arena** is a self-contained crypto strategy tournament and trading bot package for an **Ubuntu Desktop server**:
-- **12 strategies** compete across **6 AI models** and **3 exit rules** using distributed PostgreSQL job scheduling.
-- On first start the machine runs a **fresh full Arena test** and starts trading only with **that test's winner**. The winner shipped in the repo gets no preference.
-- The selected winner runs on port **8080** in the chosen mode (**Local demo**, **Binance demo**, or **LIVE**):
-  - Strategy: generic `GrokArenaFuturesGenericV1` (dynamically loads any of the 12 own strategies × 6 AI models × 3 exit modes from `active_winner_futures.json`)
-  - AI filter and exit: chosen by the fresh test winner from the 6 models and 3 exits; exits are checked every 3 seconds, with a 72-hour max hold.
-- **Automatic weekly Arena retest (`freqtrade-arena-weekly.timer`, every Sunday 23:00):** re-evaluates all 12 strategies across a rolling 330-day selection window + latest 90-day check window. Fresh market data is read only on the coordinator machine. Remote Windows and Linux workers may speed up evaluation, but they do not receive extract jobs. Replaces the winner only when the coded rules are met, in the chosen mode (**Local demo**, **Binance demo**, or **LIVE**). A failed or incomplete run keeps the current winner; open positions are never force-closed on a switch, and any health failure triggers automatic rollback.
-  - Position sizing: 1× leverage (Long + Short), 39 USDC Futures pairs (including BTC), 97% of balance, max 4 open trades (24.25% each). Demo and ordinary single-asset accounts keep isolated margin. Credits Trading Mode (`multiAssetsMargin` true) uses cross margin, `proxy_coin` BNFCR, `stake_currency` USDC, and the BNFCR balance fix.
-- The first question is **Trade on a demo account?** (default yes). Answering no starts the LIVE path, which requires typing `LIVE` exactly. Only one mode's bot may run at a time. **Two live bots must never run on the same account.**
-- **The server always works on its own** (trading, database, job coordination, tests, monthly AI retraining, automatic startup after reboot). Additional Windows and Linux machines on your LAN/Tailscale only speed up tests and are never required.
+**FreqAI Arena** is a personal, self-contained **split LONG / SHORT** crypto strategy tournament and trading bot package for an **Ubuntu Desktop server**, featuring separate long and short systems, a sideways-market filter, a dual weekly Arena competition, and a shared capital coordinator:
 
-> **Honest note on backtest results:** Backtest numbers (+20.50% selection period, +16.25% held-out months, 5.85% drawdown) were achieved mainly via shorts during a falling market. **There is no real-money (LIVE) track record yet. This is not financial advice.**
+- **Split LONG / SHORT architecture (Top 70 universe, no overlap):**
+  - **SHORT system (Binance USD-M Futures, 39 pairs, port 8080):** `GrokArenaFuturesGenericV1` — short-only entries; current winner: `s03_ema_trend_pullback` + **XGBoost** + stepped take-profit (`stepped_tp`), threshold `0.60`, 1× leverage.
+  - **LONG system (Binance Spot USDC, 31 extra pairs, port 8081):** `GrokArenaSpotGenericV1` — long-only entries; current winner: `L05_vcp_breakout` (VCP breakout) + higher-timeframe uptrend gate (`coin_htf_up`) + `be_trail` exit.
+  - **Sideways market block (`strategies/split_system_common.py`):** blocks new entries on both sides when **BTC ADX(14) < 20 AND coin ADX(14) < 25**.
+- **Shared capital coordinator & risk guards:**
+  - **`strategies/live_portfolio_coord.py`:** enforces a shared **max 2 open positions** across Spot and Futures (**97%** capital utilization). Automatically moves funds via Binance Universal Transfer (Futures ↔ Spot) before both automatic and manual entries, sweeps idle balances back to Futures after exits and on a periodic timer, and aborts entry fail-safe if a transfer fails.
+  - **`strategies/daily_loss_limit.py`:** **2% UTC daily loss brake** — pauses new entries for the rest of the UTC day once the daily loss limit is reached.
+  - **`arena/bnb_fee_keeper.py`:** automatic BNB fee top-up helper.
+- **Weekly dual LONG & SHORT Arena (`freqtrade-arena-weekly.timer`, Sunday 23:00):**
+  - `arena/weekly_arena_retest.py` (short / futures) + `arena/weekly_arena_long.py` (long / spot) + `arena/switch_demo_winner.py` (with `allow_live_weekly_swap` guard).
+  - Long and short sides compete separately; a challenger replaces the incumbent only if it beats it after costs in both test periods with no larger drawdown. Failed runs keep the incumbent, open trades are never force-closed, and health failures roll back automatically.
+- **Dashboards & research harness:**
+  - `dashboard/ftdash_arena.py` (unified Futures + Spot open/closed trades, P&L, confirmed manual close) and `dashboard/ftdash_rsi.py` (Top 70 score table with separate LONG/SHORT scores, sideways indicator, and confirmed manual entry).
+  - `arena4/`: overnight long-strategy research harness (stage scripts + `arena4/evaluate.py` + `arena4/RESULTS.md` summary).
+- **Training models locally:** binary model artifacts (`*.joblib`, `*.cbm`, `*.pkl`) and market data are excluded from GitHub; run `arena/train_ft20_winner.py` or `arena/weekly_arena_retest.py` on your server to download data and train models.
+- **The server works completely on its own** (trading, PostgreSQL job coordination, tests, automatic startup after reboot). Additional LAN/Tailscale Windows or Linux workers are optional speed-ups.
+
+> **Latest backtest summary (split LONG / SHORT system):**
+> - **16 walk-forward windows:** **+155.7%** cumulative net return, **14/16 positive windows** (Selection period: **+39.4%**, max DD 10.3%; Holdout period: **+62.6%**, max DD 7.0%).
+> - **Important caveat:** The sideways ADX thresholds were chosen **in-sample** on these same windows, so **live performance will likely be lower than the backtest**. **This is not financial advice; everyone uses this software at their own risk.**
 
 ---
 
@@ -420,9 +449,14 @@ All of those are stored exclusively in your encrypted `./scripts/backup.sh` arch
 
 ---
 
+<a id="donations"></a>
 ### 6. Donations
 
-If you find this project useful, voluntary donations are welcome at the public addresses below (no memo/tag needed):
+This is a personal project — if you'd like to support development, I'm grateful:
+
+- **PayPal:** [https://paypal.me/palffylaszlo](https://paypal.me/palffylaszlo)
+
+Voluntary crypto donation addresses (no memo/tag needed):
 
 - **BTC (Bitcoin network):** `16rAfN19aXy1jp71x1XWKeDM4YADZWvTan`
 - **ETH (Ethereum / ERC20 network):** `0xa7bc2dc5bcc70813575aaed87f51eb4c56e1ca93`

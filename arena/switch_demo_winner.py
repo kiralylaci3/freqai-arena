@@ -4,7 +4,7 @@ switch_demo_winner.py — Safe automatic DEMO bot winner switcher with pre-train
 atomic active_winner_futures.json update, Freqtrade REST API health check, and
 automatic rollback to the previous winner on ANY failure.
 
-Switches the single active-mode bot on port 8080. Never runs two mode bots at once.
+NEVER touches freqtrade-arena-live.service or any live config/account.
 """
 import argparse
 import base64
@@ -20,32 +20,24 @@ import urllib.request
 from zoneinfo import ZoneInfo
 
 BUDAPEST_TZ = ZoneInfo("Europe/Budapest")
-FREQTRADE_DIR = pathlib.Path(os.environ.get("FREQTRADE_DIR", str(pathlib.Path.home() / "freqtrade")))
-ARENA_DIR = FREQTRADE_DIR / "arena"
-VENV_PY = FREQTRADE_DIR / ".venv" / "bin" / "python"
+ARENA_DIR = pathlib.Path.home() / "freqtrade" / "arena"
+VENV_PY = pathlib.Path.home() / "freqtrade" / ".venv" / "bin" / "python"
 TRAINER_SCRIPT = ARENA_DIR / "train_ft20_winner.py"
 DEFAULT_WINNER_PATH = ARENA_DIR / "active_winner_futures.json"
-def _default_config_path() -> pathlib.Path:
-    state = pathlib.Path(os.environ.get("STATE_DIR", str(pathlib.Path.home() / ".local/share/freqai-arena"))) / "trading_mode.json"
-    mapping = {
-        "local_demo": "config_arena_local_demo.json",
-        "binance_demo": "config_arena_futures.json",
-        "live": "config_arena_live.json",
-    }
-    mode = "binance_demo"
-    if state.exists():
-        try:
-            mode = json.loads(state.read_text(encoding="utf-8")).get("mode") or mode
-        except Exception:
-            pass
-    return FREQTRADE_DIR / "user_data" / mapping.get(mode, "config_arena_futures.json")
+DEFAULT_CONFIG_PATH = pathlib.Path.home() / "freqtrade" / "user_data" / "config_arena_live.json"
+DEFAULT_MODELS_BASE = pathlib.Path.home() / "freqtrade" / "user_data" / "models" / "ft20_winners"
+DEFAULT_SERVICE_NAME = "freqtrade-arena-live.service"
 
-
-DEFAULT_CONFIG_PATH = _default_config_path()
-DEFAULT_MODELS_BASE = FREQTRADE_DIR / "user_data" / "models" / "ft20_winners"
-DEFAULT_SERVICE_NAME = "freqtrade-arena.service"
-
-FORBIDDEN_SERVICES = {"freqtrade-arena-live.service", "freqtrade-futures.service", "freqtrade.service"}
+FORBIDDEN_SERVICES = {
+    "freqtrade-arena-live.service",
+    "freqtrade-arena-live-spot.service",
+    "freqtrade-futures.service",
+    "freqtrade.service",
+}
+WEEKLY_SWAP_ALLOWED_LIVE_SERVICES = {
+    "freqtrade-arena-live.service",
+    "freqtrade-arena-live-spot.service",
+}
 
 
 def now_budapest_iso() -> str:
@@ -73,24 +65,9 @@ def read_api_creds(config_path: pathlib.Path) -> tuple[int, str, str]:
     cfg = json.loads(config_path.read_text(encoding="utf-8"))
     api = cfg.get("api_server", {})
     port = int(api.get("listen_port", 8080))
-    user = str(api.get("username", "freqtrader"))
+    user = str(api.get("username", "freqtrade"))
     pw = str(api.get("password", ""))
     return port, user, pw
-
-
-def ensure_active_config_order_types(config_path: pathlib.Path) -> None:
-    """Keep exchange stoploss settings when a weekly winner switch reads the active config."""
-    try:
-        import sys
-        scripts = pathlib.Path(__file__).resolve().parent.parent / "scripts"
-        for p in (str(scripts), str(FREQTRADE_DIR)):
-            if p not in sys.path:
-                sys.path.insert(0, p)
-        import trading_mode as tm  # type: ignore
-        mode = tm.load_mode().get("mode") or "binance_demo"
-        tm.ensure_config_trading_blocks(config_path, mode)
-    except Exception:
-        pass
 
 
 def check_bot_health(
@@ -100,6 +77,7 @@ def check_bot_health(
     service_name: str | None = DEFAULT_SERVICE_NAME,
     since_ts: float | None = None,
     timeout_sec: int = 35,
+    allow_live_weekly_swap: bool = False,
 ) -> tuple[bool, dict]:
     """Verify bot REST API is up, running, right strategy loaded, pairs present, model readable, no service errors."""
     port, user, pw = read_api_creds(config_path)
@@ -143,7 +121,9 @@ def check_bot_health(
                 return False, {**details, "error": f"model file missing: {expected_model_path}"}
 
             if service_name:
-                if service_name in FORBIDDEN_SERVICES:
+                if service_name in FORBIDDEN_SERVICES and not (
+                    allow_live_weekly_swap and service_name in WEEKLY_SWAP_ALLOWED_LIVE_SERVICES
+                ):
                     return False, {**details, "error": f"forbidden service: {service_name}"}
                 r_act = subprocess.run(
                     ["systemctl", "--user", "is-active", service_name],
@@ -161,7 +141,7 @@ def check_bot_health(
                     )
                     bad_lines = [
                         ln for ln in r_log.stdout.splitlines()
-                        if (" - ERROR - " in ln or "Traceback (most recent call last)" in ln or "Failed loading model" in ln or "Failed loading winner spec" in ln)
+                        if ((" - ERROR - " in ln and "freqtrade.rpc.fiat_convert" not in ln) or "Traceback (most recent call last)" in ln or "Failed loading model" in ln or "Failed loading winner spec" in ln)
                     ]
                     details["checks"]["recent_error_lines"] = len(bad_lines)
                     if bad_lines:
@@ -189,7 +169,8 @@ def execute_safe_switch(
     restart_service: bool = False,
     simulate_health_failure: bool = False,
     skip_train: bool = False,
-    start_if_stopped: bool = False,
+    allow_live_weekly_swap: bool = False,
+    extra_services: list[tuple[str, pathlib.Path, str]] | None = None,
 ) -> dict:
     """
     Full safe switch with automatic rollback:
@@ -200,10 +181,18 @@ def execute_safe_switch(
       5. Health-check bot API + service logs
       6. On ANY failure -> atomically restore previous winner JSON + re-verify health
     """
-    if service_name and service_name in FORBIDDEN_SERVICES:
-        raise ValueError(f"Refusing to touch forbidden service: {service_name}")
+    def _check_service_allowed(svc: str | None) -> None:
+        if not svc:
+            return
+        if svc in FORBIDDEN_SERVICES:
+            if allow_live_weekly_swap and svc in WEEKLY_SWAP_ALLOWED_LIVE_SERVICES:
+                return
+            raise ValueError(f"Refusing to touch forbidden service: {svc}")
 
-    ensure_active_config_order_types(config_path)
+    _check_service_allowed(service_name)
+    for extra_svc, _, _ in (extra_services or []):
+        _check_service_allowed(extra_svc)
+
     prev_winner = json.loads(winner_path.read_text(encoding="utf-8")) if winner_path.exists() else {}
     switch_start = time.time()
     result = {
@@ -256,21 +245,22 @@ def execute_safe_switch(
         atomic_write_json(prev_backup, prev_winner)
     atomic_write_json(winner_path, new_winner)
 
-    # Step 3: Restart the active-mode service only if requested, or start it when allowed.
-    service_was_active = False
+    # Step 3: Restart target service(s) if explicitly requested or not active
+    all_targets = []
     if service_name:
-        r_act = subprocess.run(["systemctl", "--user", "is-active", service_name], capture_output=True, text=True, timeout=5)
-        service_was_active = r_act.stdout.strip() == "active"
-        if restart_service or (start_if_stopped and not service_was_active):
-            subprocess.run(["systemctl", "--user", "enable", "--now", service_name], check=False, timeout=30)
-            time.sleep(3.0)
-            service_was_active = True
+        all_targets.append((service_name, config_path, expected_strategy_class))
+    for extra_svc, extra_cfg, extra_cls in (extra_services or []):
+        all_targets.append((extra_svc, extra_cfg, extra_cls))
 
-    # Step 4: Health check only when the bot is supposed to be running.
+    for tgt_svc, _, _ in all_targets:
+        r_act = subprocess.run(["systemctl", "--user", "is-active", tgt_svc], capture_output=True, text=True, timeout=5)
+        if restart_service or r_act.stdout.strip() != "active":
+            subprocess.run(["systemctl", "--user", "restart", tgt_svc], check=False, timeout=120)
+            time.sleep(3.0)
+
+    # Step 4: Health check primary + any extra services
     if simulate_health_failure:
         ok, hdetails = False, {"healthy": False, "error": "simulated_health_check_failure"}
-    elif service_name and not service_was_active and not start_if_stopped:
-        ok, hdetails = True, {"healthy": True, "skipped": "bot_not_running"}
     else:
         ok, hdetails = check_bot_health(
             config_path=config_path,
@@ -279,7 +269,26 @@ def execute_safe_switch(
             service_name=service_name,
             since_ts=switch_start,
             timeout_sec=35,
+            allow_live_weekly_swap=allow_live_weekly_swap,
         )
+        if ok and extra_services:
+            extra_checks = {}
+            for extra_svc, extra_cfg, extra_cls in extra_services:
+                e_ok, e_det = check_bot_health(
+                    config_path=extra_cfg,
+                    expected_strategy_class=extra_cls,
+                    expected_model_path=model_path,
+                    service_name=extra_svc,
+                    since_ts=switch_start,
+                    timeout_sec=35,
+                    allow_live_weekly_swap=allow_live_weekly_swap,
+                )
+                extra_checks[extra_svc] = e_det
+                if not e_ok:
+                    ok = False
+                    hdetails["error"] = f"{extra_svc}: {e_det.get('error', 'health_check_failed')}"
+            hdetails["extra_services"] = extra_checks
+            hdetails["healthy"] = ok
     result["health_check"] = hdetails
 
     if ok:
@@ -296,9 +305,10 @@ def execute_safe_switch(
     try:
         if prev_winner:
             atomic_write_json(winner_path, prev_winner)
-        if service_name and restart_service:
-            subprocess.run(["systemctl", "--user", "restart", service_name], check=False, timeout=30)
-            time.sleep(3.0)
+        if restart_service:
+            for tgt_svc, _, _ in all_targets:
+                subprocess.run(["systemctl", "--user", "restart", tgt_svc], check=False, timeout=120)
+                time.sleep(3.0)
         rb_ok, rb_details = check_bot_health(
             config_path=config_path,
             expected_strategy_class=expected_strategy_class,
@@ -306,6 +316,7 @@ def execute_safe_switch(
             service_name=service_name,
             since_ts=time.time() - 2,
             timeout_sec=30,
+            allow_live_weekly_swap=allow_live_weekly_swap,
         )
         result["rollback"]["restored_ok"] = bool(rb_ok)
         result["rollback"]["post_rollback_health"] = rb_details

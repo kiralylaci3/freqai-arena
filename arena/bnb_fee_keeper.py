@@ -23,8 +23,8 @@ from zoneinfo import ZoneInfo
 import requests
 
 TZ = ZoneInfo("Europe/Budapest")
-LOG_PATH = Path("~/freqtrade/arena/bnb_fee_keeper.log").expanduser()
-SECRETS_DIR = Path("~/.config/freqai-secrets").expanduser()
+LOG_PATH = Path.home() / "freqtrade/arena/bnb_fee_keeper.log"
+SECRETS_DIR = Path.home() / ".config/freqai-secrets"
 
 TARGETS = [
     {
@@ -230,6 +230,18 @@ def ensure_bnb_burn_enabled(
 
 
 def process_target(name: str, env_file: Path, base_url: str) -> None:
+    if name == 'live':
+        try:
+            import json as _json
+            _st_p = Path.home() / 'freqtrade/user_data/live_portfolio_state.json'
+            if _st_p.exists():
+                _st = _json.loads(_st_p.read_text(encoding='utf-8'))
+                _now = time.time()
+                if any(r.get('bot') == 'spot' and (_now - float(r.get('ts', 0))) < 40.0 for r in (_st.get('reservations') or [])):
+                    append_log("target=live status=SKIP reason='spot entry transfer in progress'")
+                    return
+        except Exception:
+            pass
     api_key, api_secret = load_keys(env_file)
     session = requests.Session()
     try:
@@ -364,32 +376,22 @@ def process_target(name: str, env_file: Path, base_url: str) -> None:
         session.close()
 
 
-def load_trading_mode() -> dict:
-    path = Path("~/.local/share/freqai-arena/trading_mode.json").expanduser()
-    if not path.exists():
-        return {}
-    try:
-        import json
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+def is_live_bot_started() -> bool:
+    for arg in ('is-active', 'is-enabled'):
+        res = subprocess.run(
+            ['systemctl', '--user', arg, '--quiet', 'freqtrade-arena-live.service'],
+            check=False,
+        )
+        if res.returncode == 0:
+            return True
+    return False
 
 
 def main() -> None:
-    mode_state = load_trading_mode()
-    mode = str(mode_state.get("mode") or "")
-    if mode == "local_demo" or not mode:
-        append_log("status=SKIP reason='BNB fee keeper does not run in local demo'")
-        return
     for tgt in TARGETS:
-        if tgt["name"] == "demo" and mode != "binance_demo":
+        if tgt['name'] == 'live' and not is_live_bot_started():
+            append_log("target=live status=SKIP reason='live bot not started yet'")
             continue
-        if tgt["name"] == "live":
-            if mode != "live":
-                continue
-            if not mode_state.get("live_started_once"):
-                append_log("target=live status=SKIP reason='live bot not started yet'")
-                continue
         try:
             process_target(tgt['name'], tgt['env_file'], tgt['base_url'])
         except Exception as exc:
