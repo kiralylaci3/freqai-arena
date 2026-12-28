@@ -1,0 +1,31 @@
+{
+  "tournament_id": "weekly_20261228",
+  "strategy_id": "s03_ema_trend_pullback",
+  "strategy_name": "EMA Trend Pullback",
+  "model_id": "xgboost",
+  "model_name": "XGBoost",
+  "exit_mode": "stepped_tp",
+  "exit_mode_spec": "Mode C Stepped Dynamic Target Raise: init -1.3x/+2.6x ATR; +2.0x -> SL +1.0x / TP +4.0x; +3.5x -> SL +2.4x / TP +6.0x; 72h max hold",
+  "val_thr": 0.6,
+  "score": 4.6343,
+  "p1_cum_net": 30.85,
+  "p1_pf": 1.361,
+  "p1_max_dd": 9.06,
+  "p1_trades": 405,
+  "p2_cum_net": 26.33,
+  "p2_pf": 2.103,
+  "p2_max_dd": 10.51,
+  "p2_trades": 94,
+  "holdout_max_dd": 10.51,
+  "holdout_trades": 94,
+  "data_end_budapest": "2026-12-28T03:00:00+01:00",
+  "model_path": "user_data/models/ft20_winners/weekly_20261228_s03_ema_trend_pullback_xgboost_stepped_tp/model_s03_ema_trend_pullback_xgboost_stepped_tp.joblib",
+  "updated_at": "2026-12-28T06:44:05.578600+00:00",
+  "side": "short",
+  "sideways_block": {
+    "mode": "btc_or_coin",
+    "btc_adx14_min": 20.0,
+    "coin_adx14_min": 25.0
+  },
+  "split_deployed_at": "2026-12-28T08:00:34+01:00"
+}

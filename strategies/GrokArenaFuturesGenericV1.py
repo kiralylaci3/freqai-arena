@@ -14,7 +14,6 @@ Key guarantees:
 from datetime import datetime, timezone
 import json
 import logging
-import os
 import pathlib
 import sys
 from typing import Any, Optional
@@ -28,8 +27,7 @@ from pandas import DataFrame
 from freqtrade.persistence import Trade
 from freqtrade.strategy import IStrategy, stoploss_from_open
 
-FREQTRADE_DIR = pathlib.Path(os.environ.get("FREQTRADE_DIR", str(pathlib.Path.home() / "freqtrade")))
-ARENA_FT20_DIR = str(FREQTRADE_DIR / "arena" / "futures_top20")
+ARENA_FT20_DIR = str(pathlib.Path.home() / "freqtrade" / "arena" / "futures_top20")
 if ARENA_FT20_DIR not in sys.path:
     sys.path.insert(0, ARENA_FT20_DIR)
 
@@ -37,9 +35,12 @@ import ft20_core as ft20
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_WINNER_PATH = FREQTRADE_DIR / "arena" / "active_winner_futures.json"
+import split_system_common as _ssc
+
+DEFAULT_WINNER_PATH = _ssc.SHORT_WINNER_PATH
+DEFAULT_LEGACY_WINNER_PATH = _ssc.LEGACY_WINNER_PATH
 DEFAULT_LEGACY_MODEL_PATH = (
-    FREQTRADE_DIR / "user_data" / "models" / "ft20_s03_catboost" / "catboost_s03_be_trail.cbm"
+    pathlib.Path.home() / "freqtrade" / "user_data" / "models" / "ft20_s03_catboost" / "catboost_s03_be_trail.cbm"
 )
 
 FEATURE_COLS = list(ft20.FEATURE_COLS)
@@ -174,6 +175,7 @@ class GrokArenaFuturesGenericV1(IStrategy):
     INTERFACE_VERSION = 3
 
     can_short = True
+    COORD_BOT_ID = "futures"
     timeframe = "1h"
     startup_candle_count = 350
     process_only_new_candles = True
@@ -206,6 +208,8 @@ class GrokArenaFuturesGenericV1(IStrategy):
         self._winner_path: pathlib.Path = pathlib.Path(
             config.get("ft20_winner_path", str(DEFAULT_WINNER_PATH))
         )
+        self._sideways_cfg: dict = dict(_ssc.DEFAULT_SIDEWAYS_CFG)
+        self._short_only: bool = True
         self._winner_mtime: float = -1.0
         self._strategy_id: str = "s03_ema_trend_pullback"
         self._model_id: str = "catboost"
@@ -225,13 +229,147 @@ class GrokArenaFuturesGenericV1(IStrategy):
 
         self._refresh_winner_and_model()
 
+        # Shared live portfolio coordinator (Futures + Spot): enforces shared max 2 open trades,
+        # combined 2% UTC daily loss limit, combined stake sizing, and automatic USDC Universal Transfer.
+        # Fail-safe: if coordinator fails to load or errors at entry, NEW entries are blocked.
+        self._coord = None
+        if not bool(config.get("dry_run", False)):
+            try:
+                import importlib.util as _ilu
+                _spec = _ilu.spec_from_file_location(
+                    "live_portfolio_coord",
+                    pathlib.Path(__file__).resolve().parent / "live_portfolio_coord.py",
+                )
+                _cmod = _ilu.module_from_spec(_spec)
+                _spec.loader.exec_module(_cmod)
+                self._coord = _cmod.LivePortfolioCoordinator(
+                    bot_id=str(getattr(self, "COORD_BOT_ID", "futures")),
+                    max_total_trades=int(config.get("shared_max_open_trades", 2)),
+                    dll_limit=float(config.get("daily_loss_limit", 0.02)),
+                    dll_enabled=bool(config.get("daily_loss_limit_enabled", True)),
+                    tradable_ratio=float(config.get("tradable_balance_ratio", 0.97)),
+                )
+                logger.info(
+                    "Shared LivePortfolioCoordinator active (bot=%s, max_total=%d, dll=%.2f%%)",
+                    self._coord.bot_id, self._coord.max_total_trades, self._coord.dll_limit * 100.0,
+                )
+            except Exception as e:
+                self._coord = None
+                logger.error("COORD ERROR: failed to load live_portfolio_coord (entries will be BLOCKED): %s", e, exc_info=True)
+
+    def bot_loop_start(self, current_time: datetime, **kwargs) -> None:
+        if getattr(self, "_coord", None) is not None:
+            self._coord.on_loop(self, current_time)
+
+    def get_entry_signal(self, pair: str, timeframe: str, dataframe: DataFrame):
+        signal, enter_tag = super().get_entry_signal(pair, timeframe, dataframe)
+        if signal is None:
+            return None, None
+        if bool(self.config.get("dry_run", False)):
+            return signal, enter_tag
+        if getattr(self, "_coord", None) is None:
+            logger.error("COORD FAIL-SAFE: coordinator not loaded, blocking signal for %s", pair)
+            return None, None
+        if not self._coord.prepare_entry(self, pair):
+            return None, None
+        return signal, enter_tag
+
+    def custom_entry_price(
+        self,
+        pair: str,
+        trade: Optional[Trade],
+        current_time: datetime,
+        proposed_rate: float,
+        entry_tag: Optional[str],
+        side: str,
+        **kwargs,
+    ) -> float:
+        # Runs for BOTH automatic entries and manual /forceenter BEFORE Freqtrade reads
+        # wallets.get_available_stake_amount() in get_valid_enter_price_and_stake().
+        if trade is None and not bool(self.config.get("dry_run", False)):
+            if getattr(self, "_coord", None) is not None:
+                self._coord.ensure_entry_prepared(self, pair, now=current_time, entry_tag=entry_tag)
+        return proposed_rate
+
+    def custom_stake_amount(
+        self,
+        pair: str,
+        current_time: datetime,
+        current_rate: float,
+        proposed_stake: float,
+        min_stake: Optional[float],
+        max_stake: float,
+        leverage: float,
+        entry_tag: Optional[str],
+        side: str,
+        **kwargs,
+    ) -> float:
+        if bool(self.config.get("dry_run", False)):
+            return proposed_stake
+        if getattr(self, "_coord", None) is None:
+            logger.error("COORD FAIL-SAFE: coordinator not loaded, blocking custom_stake_amount for %s", pair)
+            return 0.0
+        # Ensure capital transfer & checks ran even if custom_entry_price was skipped (e.g. mode=="replace")
+        if not self._coord.ensure_entry_prepared(self, pair, now=current_time, entry_tag=entry_tag):
+            logger.warning("COORD BLOCK %s %s (tag=%s): entry preparation failed, returning stake 0.0", self._coord.bot_id, pair, entry_tag)
+            return 0.0
+        target = self._coord.get_reserved_stake(pair, 0.0)
+        if target < 10.0:
+            logger.warning("COORD BLOCK %s %s (tag=%s): reserved stake %.2f < 10.0, returning 0.0", self._coord.bot_id, pair, entry_tag, target)
+            return 0.0
+        # Re-read live available stake after any transfer so stale max_stake never caps a freshly funded wallet
+        live_avail = max_stake
+        if getattr(self, "wallets", None) is not None:
+            try:
+                live_avail = float(self.wallets.get_available_stake_amount())
+            except Exception:
+                live_avail = max_stake
+        eff_max = max(float(max_stake), live_avail)
+        final_stake = float(min(target, eff_max))
+        if final_stake < 10.0:
+            logger.warning("COORD BLOCK %s %s (tag=%s): final_stake %.2f < 10.0 (target=%.2f avail=%.2f)", self._coord.bot_id, pair, entry_tag, final_stake, target, eff_max)
+            return 0.0
+        return final_stake
+
+    def confirm_trade_entry(
+        self,
+        pair: str,
+        order_type: str,
+        amount: float,
+        rate: float,
+        time_in_force: str,
+        current_time: datetime,
+        entry_tag: Optional[str],
+        side: str,
+        **kwargs,
+    ) -> bool:
+        if bool(self.config.get("dry_run", False)):
+            return True
+        if getattr(self, "_coord", None) is None:
+            logger.error("COORD FAIL-SAFE: coordinator not loaded, blocking confirm_trade_entry for %s", pair)
+            return False
+        ok = self._coord.confirm_entry(pair, current_time, entry_tag)
+        if not ok:
+            self._coord.clear_reservation(pair)
+            if self._coord.bot_id == "spot":
+                self._coord.sweep_idle_spot_to_futures(strategy=self, reason="confirm_blocked")
+        return ok
+
+    def order_filled(self, pair: str, trade: Trade, order: Any, current_time: datetime, **kwargs) -> None:
+        if getattr(self, "_coord", None) is None:
+            return
+        self._coord.clear_reservation(pair)
+        if self._coord.bot_id == "spot" and getattr(order, "ft_order_side", "") == "sell":
+            self._coord.sweep_idle_spot_to_futures(strategy=self, reason="spot_exit")
+
     def _refresh_winner_and_model(self) -> Optional[Any]:
         """Hot-reload winner spec and model file when either mtime changes."""
         try:
-            if self._winner_path.exists():
-                wm = self._winner_path.stat().st_mtime
+            wpath = self._winner_path if self._winner_path.exists() else DEFAULT_LEGACY_WINNER_PATH
+            if wpath.exists():
+                wm = wpath.stat().st_mtime
                 if wm != self._winner_mtime:
-                    w = json.loads(self._winner_path.read_text(encoding="utf-8"))
+                    w = json.loads(wpath.read_text(encoding="utf-8"))
                     sid = str(w.get("strategy_id", "s03_ema_trend_pullback"))
                     mid = str(w.get("model_id", "catboost"))
                     emode = str(w.get("exit_mode", "be_trail"))
@@ -244,18 +382,13 @@ class GrokArenaFuturesGenericV1(IStrategy):
                         raise ValueError(f"Unknown exit_mode: {emode}")
                     mpath_raw = w.get("model_path") or self.config.get("ft20_model_path") or str(DEFAULT_LEGACY_MODEL_PATH)
                     mpath = pathlib.Path(mpath_raw)
-                    if not mpath.is_absolute():
-                        mpath = FREQTRADE_DIR / mpath
-                    elif not mpath.exists() and "user_data/models/" in str(mpath):
-                        rel_part = str(mpath).split("user_data/models/", 1)[1]
-                        cand = FREQTRADE_DIR / "user_data" / "models" / rel_part
-                        if cand.exists():
-                            mpath = cand
                     self._strategy_id = sid
                     self._model_id = mid
                     self._exit_mode = emode
                     self._threshold = thr
                     self._model_path = mpath
+                    self._sideways_cfg = dict(w.get("sideways_block") or _ssc.DEFAULT_SIDEWAYS_CFG)
+                    self._short_only = str(w.get("side", "short")).lower() == "short"
                     self._winner_mtime = wm
                     logger.info(
                         "Loaded winner spec %s: strat=%s model=%s exit=%s thr=%.2f model_path=%s",
@@ -316,7 +449,7 @@ class GrokArenaFuturesGenericV1(IStrategy):
         return 1.0
 
     def _ensure_cross_sectional_context(self, latest_ct: int) -> None:
-        """Compute BTC references and whitelist cross-sectional ranks once per closed 1h candle."""
+        """Compute BTC references and 20-pair cross-sectional ranks once per closed 1h candle."""
         if self._cs_cache_key == latest_ct and self._cs_cache_df is not None:
             return
         if not self.dp:
@@ -328,13 +461,17 @@ class GrokArenaFuturesGenericV1(IStrategy):
         btc1h = self.dp.get_pair_dataframe(btc_pair, "1h")
         btc4h = self.dp.get_pair_dataframe(btc_pair, "4h")
         if btc1h is not None and len(btc1h) > 0:
-            b1 = btc1h[["date", "close"]].copy()
+            b1 = btc1h[["date", "high", "low", "close"]].copy()
             b1["close_time"] = _to_close_time_ms(b1["date"], 3_600_000)
             c = b1["close"].astype(np.float64)
             b1["btc_ret_4h"] = (c / c.shift(4) - 1.0) * 100.0
             b1["btc_ret_24h"] = (c / c.shift(24) - 1.0) * 100.0
             b1["btc_ret_72h"] = (c / c.shift(72) - 1.0) * 100.0
-            self._btc1h_ref = b1[["close_time", "btc_ret_4h", "btc_ret_24h", "btc_ret_72h"]].sort_values("close_time")
+            b1["btc_adx14"] = np.nan_to_num(
+                _ssc.compute_adx14(b1["high"].to_numpy(dtype=np.float64), b1["low"].to_numpy(dtype=np.float64), c.to_numpy(dtype=np.float64), 14),
+                nan=0.0,
+            )
+            self._btc1h_ref = b1[["close_time", "btc_ret_4h", "btc_ret_24h", "btc_ret_72h", "btc_adx14"]].sort_values("close_time")
         if btc4h is not None and len(btc4h) > 0:
             b4 = btc4h[["date", "close"]].copy()
             b4["close_time"] = _to_close_time_ms(b4["date"], 14_400_000)
@@ -399,6 +536,7 @@ class GrokArenaFuturesGenericV1(IStrategy):
         df["rsi_1h"] = ft20.calc_rsi(c, 14)
         df["rsi_1h_delta"] = df["rsi_1h"] - df["rsi_1h"].shift(1)
         df["atr_1h_pct"] = ft20.calc_atr_pct(h, l, c, 14)
+        df["coin_adx14"] = np.nan_to_num(_ssc.compute_adx14(h.to_numpy(dtype=np.float64), l.to_numpy(dtype=np.float64), c.to_numpy(dtype=np.float64), 14), nan=0.0)
         atr_abs = (df["atr_1h_pct"] / 100.0) * c
 
         df["vol_ratio_1h"] = v / v.rolling(20, min_periods=10).mean().replace(0, np.nan)
@@ -503,6 +641,7 @@ class GrokArenaFuturesGenericV1(IStrategy):
             df["rs_btc_4h"] = np.nan
             df["rs_btc_24h"] = np.nan
             df["rs_btc_72h"] = np.nan
+            df["btc_adx14"] = 0.0
 
         if self._btc4_ref is not None:
             df = pd.merge_asof(df, self._btc4_ref, on="close_time", direction="backward")
@@ -521,28 +660,12 @@ class GrokArenaFuturesGenericV1(IStrategy):
             df["cs_rank_ret_72h"] = np.nan
             df["cs_rank_rsi_1h"] = np.nan
 
+        df["sideways_ok"] = _ssc.sideways_ok(
+            df["btc_adx14"].to_numpy(dtype=np.float64),
+            df["coin_adx14"].to_numpy(dtype=np.float64),
+            self._sideways_cfg,
+        ).astype(np.int8)
         return df
-
-    def _new_entries_blocked(self) -> bool:
-        flag = pathlib.Path(os.environ.get("STATE_DIR", str(pathlib.Path.home() / ".local/share/freqai-arena"))) / "block_new_entries"
-        return flag.exists()
-
-    def confirm_trade_entry(
-        self,
-        pair: str,
-        order_type: str,
-        amount: float,
-        rate: float,
-        time_in_force: str,
-        current_time: datetime,
-        entry_tag: Optional[str],
-        side: str,
-        **kwargs,
-    ) -> bool:
-        if self._new_entries_blocked():
-            logger.info("New entries blocked until the initial Arena winner is active.")
-            return False
-        return True
 
     def populate_entry_trend(self, df: DataFrame, metadata: dict) -> DataFrame:
         n = len(df)
@@ -551,8 +674,6 @@ class GrokArenaFuturesGenericV1(IStrategy):
         df["enter_tag"] = ""
         df["ft20_prob"] = np.nan
         if n == 0:
-            return df
-        if self._new_entries_blocked():
             return df
 
         clf = self._refresh_winner_and_model()
@@ -565,6 +686,9 @@ class GrokArenaFuturesGenericV1(IStrategy):
         use_fixed = (sid == "v1_fixed_tp1")
 
         sig = ft20.generate_signal_dir(df, sid)
+        if self._short_only:
+            # Strictly SHORT-ONLY system: ignore long signals before cooldown & scoring
+            sig = np.where(sig == -1, -1, 0)
         idxs = np.nonzero(sig)[0]
         if len(idxs) == 0:
             return df
@@ -632,14 +756,15 @@ class GrokArenaFuturesGenericV1(IStrategy):
         tags = [""] * n
         prob_col = np.full(n, np.nan, dtype=np.float64)
 
+        sw_arr = df["sideways_ok"].to_numpy(dtype=np.int8) if "sideways_ok" in df.columns else np.ones(n, dtype=np.int8)
         for idx, p_val in zip(cand_indices, probs):
             p_round = round(float(p_val), 5)
             prob_col[idx] = p_round
-            if p_round >= thr:
+            if p_round >= thr and int(sw_arr[idx]) == 1:
                 d = int(sig[idx])
                 dir_lbl = "long" if d == 1 else "short"
-                tag = f"ft20|{sid}|{mid}|{emode}|{dir_lbl}|p{p_round:.3f}"
-                if d == 1:
+                tag = f"ft20_short|{sid}|{mid}|{emode}|{dir_lbl}|p{p_round:.3f}"
+                if d == 1 and not self._short_only:
                     enter_long[idx] = 1
                     tags[idx] = tag
                 elif d == -1:

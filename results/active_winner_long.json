@@ -1,0 +1,27 @@
+{
+  "tournament_id": "gb110_split_20261228",
+  "side": "long",
+  "strategy_id": "L05_vcp_breakout",
+  "strategy_name": "VCP Breakout (Long)",
+  "model_id": "rules_only",
+  "model_name": "Rules (VCP + HTF)",
+  "exit_mode": "be_trail",
+  "exit_mode_spec": "Mode B Break-Even Trail: init -1.3x ATR; +1.5x -> BE +0.25%; +2.6x -> trail max(+1.8x, peak - 1.2x); 72h max hold",
+  "rules_gate": "coin_htf_up",
+  "val_thr": 0.6,
+  "sideways_block": {
+    "mode": "btc_or_coin",
+    "btc_adx14_min": 20.0,
+    "coin_adx14_min": 25.0
+  },
+  "p1_cum_net": 9.9,
+  "p1_max_dd": 5.23,
+  "p1_trades": 56,
+  "p2_cum_net": 30.66,
+  "p2_max_dd": 1.79,
+  "p2_trades": 18,
+  "w16_cum_net": 46.67,
+  "w16_pos_windows": 10,
+  "model_path": "",
+  "updated_at": "2026-12-28T08:00:34+01:00"
+}

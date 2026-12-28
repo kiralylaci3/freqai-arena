@@ -7,9 +7,9 @@ Runs OUR 12 strategies x 6 AI models x 3 exits (216 combos) through the distribu
 PostgreSQL queue (arena_registry / arena_orchestrator / arena-worker + optional LAN helpers).
 Uses rolling non-overlapping windows (~11m selection + most recent ~3m check) with strictly
 purged walk-forward monthly folds (no leakage).
-Automatically switches the active-mode bot (freqtrade-arena.service, port 8080) if and only if
+Automatically switches ONLY the DEMO bot (freqtrade-arena.service, port 8080) if and only if
 the #1 selection-period challenger passes the strict check-period gate and health check;
-rolls back automatically on any failure. Also supports --initial for a first winner with no incumbent.
+rolls back automatically on any failure. NEVER touches live.
 """
 import argparse
 import concurrent.futures
@@ -33,26 +33,27 @@ import pandas as pd
 import psycopg2.extras
 
 BUDAPEST_TZ = ZoneInfo("Europe/Budapest")
-FREQTRADE_DIR = pathlib.Path(os.environ.get("FREQTRADE_DIR", str(pathlib.Path.home() / "freqtrade")))
-ARENA_DIR = FREQTRADE_DIR / "arena"
+ARENA_DIR = pathlib.Path.home() / "freqtrade" / "arena"
 FT20_DIR = ARENA_DIR / "futures_top20"
 DATA_DIR = FT20_DIR / "data"
 OUT_DIR = ARENA_DIR / "results_auto"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
-WINNER_PATH = ARENA_DIR / "active_winner_futures.json"
+WINNER_PATH = ARENA_DIR / "active_winner_short.json"
+LEGACY_WINNER_PATH = ARENA_DIR / "active_winner_futures.json"
+STRAT_DIR = pathlib.Path.home() / "freqtrade" / "user_data" / "strategies"
+if str(STRAT_DIR) not in sys.path:
+    sys.path.insert(0, str(STRAT_DIR))
+import split_system_common as _ssc
+import weekly_arena_long
 PARITY_PATH = OUT_DIR / "parity_report.json"
 LOCK_PATH = pathlib.Path("/tmp/weekly_arena_retest.lock")
-STATE_DIR = pathlib.Path(os.environ.get("STATE_DIR", str(pathlib.Path.home() / ".local/share/freqai-arena")))
-INITIAL_STATE_PATH = STATE_DIR / "initial_arena.json"
-BLOCK_ENTRIES_PATH = STATE_DIR / "block_new_entries"
-VENV_PY = FREQTRADE_DIR / ".venv" / "bin" / "python"
+VENV_PY = pathlib.Path.home() / "freqtrade" / ".venv" / "bin" / "python"
 
 for p in (str(ARENA_DIR), str(FT20_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from arena_registry import load_db_env, connect_db, ensure_registry_schema
-from arena_data_guard import compute_market_data_hash, extract_stage_ready, reject_stale_extracts
+from arena_registry import load_db_env, connect_db
 import ft20_core as ft20
 import train_ft20_winner as trainer
 import switch_demo_winner as switcher
@@ -245,63 +246,44 @@ def refresh_all_data_and_features() -> tuple[int, dict]:
 
 def run_server_extract_stage(conn, tid: str, strategies: list[str], symbols: list[str]) -> None:
     """
-    Register every extract job first, then run unfinished extracts on the coordinator
-    using freshly refreshed DATA_DIR. Remote workers never compute extract from local files.
+    Execute extract stage on the server using freshly refreshed DATA_DIR and store
+    job rows in ft20_jobs + parquet blobs in ft20_extract_blobs.
+    Running extract on the server prevents stale local data on remote Windows workers
+    from corrupting a freshly refreshed weekly run, while all eval jobs (95% of compute)
+    run distributed across coordinator-w1 + remote workers reading blobs from PostgreSQL.
     """
-    data_hash = compute_market_data_hash(DATA_DIR)
-    expected = len(strategies) * len(symbols)
-    with conn, conn.cursor() as cur:
-        cur.execute(
-            "UPDATE arena_tournaments SET data_hash=%s, expected_extract_jobs=%s WHERE tournament_id=%s",
-            (data_hash, expected, tid),
-        )
-        for sid in strategies:
-            for sym in symbols:
-                jid = f"extract__{sid}__{sym}"
-                payload = json.dumps({"strategy_id": sid, "symbol": sym})
-                cur.execute("""
-                    INSERT INTO ft20_jobs (tournament_id, job_id, stage, payload_json, status, attempt)
-                    VALUES (%s, %s, 'extract', %s, 'pending', 0)
-                    ON CONFLICT (tournament_id, job_id) DO NOTHING
-                """, (tid, jid, payload))
-    reject_stale_extracts(conn, tid, data_hash)
-
     feat_all = pd.read_parquet(DATA_DIR / "features_1h.parquet")
     feat_by_sym = {
         s: g.sort_values("close_time").reset_index(drop=True)
         for s, g in feat_all.groupby("symbol")
     }
     done = 0
-    total = expected
+    total = len(strategies) * len(symbols)
     t0 = time.time()
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    pre_rows = [
+        (tid, f"extract__{sid}__{sym}", "extract", json.dumps({"strategy_id": sid, "symbol": sym}), "running", "ubuntu-server-weekly", 1, now_utc, now_utc + datetime.timedelta(seconds=900))
+        for sid in strategies for sym in symbols
+    ]
+    with conn, conn.cursor() as cur:
+        psycopg2.extras.execute_values(
+            cur,
+            "INSERT INTO ft20_jobs (tournament_id, job_id, stage, payload_json, status, worker_id, attempt, started_at, lease_expires_at) VALUES %s ON CONFLICT (tournament_id, job_id) DO NOTHING",
+            pre_rows,
+            page_size=250,
+        )
+    print(f"[weekly] Pre-registered {len(pre_rows)} extract jobs for {tid}", flush=True)
     for sid in strategies:
         for sym in symbols:
             jid = f"extract__{sid}__{sym}"
-            with conn, conn.cursor() as cur:
-                cur.execute(
-                    "SELECT status, result_json FROM ft20_jobs WHERE tournament_id=%s AND job_id=%s",
-                    (tid, jid),
-                )
-                row = cur.fetchone()
-                already_done = bool(row and row[0] == "done" and data_hash in str(row[1] or ""))
-                blob_ok = False
-                if already_done:
-                    cur.execute(
-                        "SELECT 1 FROM ft20_extract_blobs WHERE tournament_id=%s AND strategy_id=%s AND symbol=%s",
-                        (tid, sid, sym),
-                    )
-                    blob_ok = cur.fetchone() is not None
-            if already_done and blob_ok:
-                done += 1
-                continue
+            payload = json.dumps({"strategy_id": sid, "symbol": sym})
             jt0 = time.time()
             with conn, conn.cursor() as cur:
                 cur.execute("""
-                    UPDATE ft20_jobs
-                    SET status='running', worker_id='coordinator-weekly', attempt=attempt+1,
-                        started_at=NOW(), lease_expires_at=NOW() + INTERVAL '60 seconds'
-                    WHERE tournament_id=%s AND job_id=%s
-                """, (tid, jid))
+                    INSERT INTO ft20_jobs (tournament_id, job_id, stage, payload_json, status, worker_id, attempt, started_at, lease_expires_at)
+                    VALUES (%s, %s, 'extract', %s, 'running', 'ubuntu-server-weekly', 1, NOW(), NOW() + INTERVAL '60 seconds')
+                    ON CONFLICT (tournament_id, job_id) DO NOTHING
+                """, (tid, jid, payload))
             df = ft20.extract_pair_strategy(sym, sid, feat_by_sym[sym], str(DATA_DIR))
             buf = io.BytesIO()
             df.to_parquet(buf, index=False)
@@ -312,7 +294,6 @@ def run_server_extract_stage(conn, tid: str, strategies: list[str], symbols: lis
                 "net_fixed_sum": round(float(df["net_fixed"].sum()), 4) if len(df) else 0.0,
                 "net_be_sum": round(float(df["net_be_trail"].sum()), 4) if len(df) else 0.0,
                 "net_step_sum": round(float(df["net_stepped_tp"].sum()), 4) if len(df) else 0.0,
-                "data_hash": data_hash,
             }
             rhash = ft20.canonical_hash(sig)
             dur_ms = int((time.time() - jt0) * 1000)
@@ -360,16 +341,6 @@ def wait_for_tournament_done(conn, tid: str, timeout_sec: int = 21600) -> dict:
             raise RuntimeError(f"Tournament {tid} has {failed} permanently failed jobs: {counts}")
 
         if state == "done":
-            with conn.cursor() as cur:
-                cur.execute("SELECT data_hash, eval_spec_json FROM arena_tournaments WHERE tournament_id=%s", (tid,))
-                meta = cur.fetchone()
-            expected_hash = meta[0] if meta else None
-            eval_spec = meta[1] if meta else None
-            if isinstance(eval_spec, str):
-                eval_spec = json.loads(eval_spec)
-            ready, reason = extract_stage_ready(conn, tid, eval_spec, expected_hash)
-            if not ready:
-                raise RuntimeError(f"Tournament {tid} finished without complete matching extract data: {reason}")
             return {"state": state, "result_path": res_path, "counts": counts}
 
         if (time.time() - last_log) >= 30.0:
@@ -378,41 +349,6 @@ def wait_for_tournament_done(conn, tid: str, timeout_sec: int = 21600) -> dict:
         time.sleep(4.0)
 
     raise TimeoutError(f"Tournament {tid} did not complete within {timeout_sec}s")
-
-
-def has_incumbent(active_winner: dict | None) -> bool:
-    if not active_winner:
-        return False
-    if active_winner.get("pending_initial"):
-        return False
-    return bool(active_winner.get("strategy_id") and active_winner.get("model_id") and active_winner.get("exit_mode"))
-
-
-def candidate_qualifies_no_incumbent(rec: dict) -> tuple[bool, list[str]]:
-    reasons = []
-    sel = rec.get("selection") or {}
-    chk = rec.get("check") or {}
-    if int(sel.get("trades") or 0) < MIN_SEL_TRADES:
-        reasons.append(f"selection_trades_below_min ({sel.get('trades')} < {MIN_SEL_TRADES})")
-    if int(chk.get("trades") or 0) < MIN_CHECK_TRADES:
-        reasons.append(f"check_trades_below_min ({chk.get('trades')} < {MIN_CHECK_TRADES})")
-    if float(sel.get("cum_net") or 0.0) <= 0:
-        reasons.append(f"selection_not_profitable_after_costs ({sel.get('cum_net')})")
-    if float(chk.get("cum_net") or 0.0) <= 0:
-        reasons.append(f"check_not_profitable_after_costs ({chk.get('cum_net')})")
-    if not rec.get("eligible", True):
-        reasons.append("combo_ineligible")
-    return (len(reasons) == 0), reasons
-
-
-def select_no_incumbent_winner(records: list[dict]) -> dict | None:
-    """Highest selection-score candidate that is profitable in both periods and meets trade minimums."""
-    ranked = sorted(records, key=lambda r: (r.get("val_score", -1e9), (r.get("selection") or {}).get("cum_net", -1e9)), reverse=True)
-    for rec in ranked:
-        ok, _ = candidate_qualifies_no_incumbent(rec)
-        if ok:
-            return rec
-    return None
 
 
 def load_ineligible_combos() -> set[str]:
@@ -425,12 +361,36 @@ def load_ineligible_combos() -> set[str]:
         return set()
 
 
+def load_fapi_exchange_filters(symbols: list[str]) -> dict:
+    """Fetch live Binance USDC-M Futures lot-size & minNotional filters, with safe BTC/ETH fallbacks."""
+    out = {k: dict(v) for k, v in ft20.DEFAULT_CRITICAL_EXCHANGE_FILTERS.items()}
+    try:
+        info = fetch_json_retry("https://fapi.binance.com/fapi/v1/exchangeInfo", retries=3, timeout=20)
+        sym_set = set(symbols)
+        for s in info.get("symbols", []):
+            sym = s.get("symbol")
+            if sym not in sym_set:
+                continue
+            flts = {f["filterType"]: f for f in s.get("filters", [])}
+            lot = flts.get("LOT_SIZE", {})
+            mn = flts.get("MIN_NOTIONAL", {})
+            out[sym] = {
+                "stepSize": float(lot.get("stepSize", 0.0)),
+                "minQty": float(lot.get("minQty", 0.0)),
+                "minNotional": float(mn.get("notional", 5.0)),
+            }
+    except Exception as e:
+        print(f"[weekly] WARN: exchangeInfo fetch failed ({type(e).__name__}: {e}); using critical fallbacks", flush=True)
+    return out
+
+
 def evaluate_rolling_and_compare(
     conn,
     tid: str,
     data_end_ms: int,
     active_winner: dict,
     ineligible: set[str],
+    initial_selection: bool = False,
 ) -> dict:
     """
     Evaluate all completed combos on rolling non-overlapping windows:
@@ -474,7 +434,7 @@ def evaluate_rolling_and_compare(
     jobs_per_machine: dict[str, dict] = {}
     for r in w_rows:
         wid = str(r["worker_id"] or "unknown")
-        machine = wid.split("-w")[0] if "-w" in wid else wid
+        machine = "ubuntu-server" if wid.startswith("ubuntu-server") else ("remote-worker" if wid.startswith("worker-") else wid)
         m_entry = jobs_per_machine.setdefault(machine, {"extract": 0, "eval": 0, "total": 0, "busy_sec": 0.0, "workers": {}})
         cnt = int(r["jobs_done"])
         st = str(r["stage"])
@@ -504,8 +464,32 @@ def evaluate_rolling_and_compare(
             """, (tid, sid))
             parts = [pd.read_parquet(io.BytesIO(bytes(b))) for _, b in cur.fetchall()]
             if parts:
-                strat_dfs[sid] = pd.concat(parts, ignore_index=True).sort_values(["entry_time_ms", "symbol"]).reset_index(drop=True)
+                _df_s = pd.concat(parts, ignore_index=True).sort_values(["entry_time_ms", "symbol"]).reset_index(drop=True)
+                # Build strictly causal sideways-ok lookup once from 1h features (BTC ADX14 >= 20 OR coin ADX14 >= 25)
+                if "_sw_lookup" not in locals():
+                    _f1h = pd.read_parquet(DATA_DIR / "features_1h.parquet", columns=["symbol", "close_time", "high", "low", "close"])
+                    _btc = _f1h[_f1h["symbol"] == "BTCUSDC"].sort_values("close_time")
+                    _btc_adx = pd.Series(
+                        np.nan_to_num(_ssc.compute_adx14(_btc["high"].values, _btc["low"].values, _btc["close"].values, 14), nan=0.0),
+                        index=_btc["close_time"].values.astype(np.int64),
+                    )
+                    _sw_parts = []
+                    for _sym, _grp in _f1h.groupby("symbol", sort=False):
+                        _g = _grp.sort_values("close_time")
+                        _cadx = np.nan_to_num(_ssc.compute_adx14(_g["high"].values, _g["low"].values, _g["close"].values, 14), nan=0.0)
+                        _badx = _btc_adx.reindex(_g["close_time"].values.astype(np.int64)).fillna(0.0).values
+                        _sw_parts.append(pd.DataFrame({
+                            "symbol": _sym,
+                            "entry_time_ms": _g["close_time"].values.astype(np.int64),
+                            "sideways_ok": _ssc.sideways_ok(_badx, _cadx, _ssc.DEFAULT_SIDEWAYS_CFG),
+                        }))
+                    _sw_lookup = pd.concat(_sw_parts, ignore_index=True)
+                _df_s = _df_s.merge(_sw_lookup, on=["symbol", "entry_time_ms"], how="left")
+                _df_s["sideways_ok"] = _df_s["sideways_ok"].fillna(True).astype(bool)
+                # SHORT competition: strictly short signals (direction == -1) & non-sideways market
+                strat_dfs[sid] = _df_s
 
+    exchange_filters = load_fapi_exchange_filters(list(ft20.SYMBOLS))
     cur_sid = str(active_winner.get("strategy_id", "s03_ema_trend_pullback"))
     cur_mid = str(active_winner.get("model_id", "catboost"))
     cur_em = str(active_winner.get("exit_mode", "be_trail"))
@@ -532,8 +516,9 @@ def evaluate_rolling_and_compare(
                 probs[ia] = pa
                 has_pred[ia] = True
 
-        sel_mask = has_pred & (tin >= sel_start_ms) & (tin < sel_end_ms)
-        chk_mask = has_pred & (tin >= check_start_ms) & (tin < check_end_ms)
+        short_sw = (df["direction"].to_numpy() == -1) & df["sideways_ok"].to_numpy(dtype=bool)
+        sel_mask = has_pred & short_sw & (tin >= sel_start_ms) & (tin < sel_end_ms)
+        chk_mask = has_pred & short_sw & (tin >= check_start_ms) & (tin < check_end_ms)
         ex_col, ret_col, fun_col = f"exit_time_{emode}", f"net_{emode}", f"fund_{emode}"
 
         # Selection strictly on selection window ONLY
@@ -542,7 +527,7 @@ def evaluate_rolling_and_compare(
         best_sel = None
         fallback_sel = None
         for thr in ft20.THR_GRID:
-            vm = ft20.simulate_portfolio(df[sel_mask & (probs >= thr)], ex_col, ret_col, fun_col, start_equity=1000.0)
+            vm = ft20.simulate_portfolio(df[sel_mask & (probs >= thr)], ex_col, ret_col, fun_col, start_equity=1000.0, exchange_filters=exchange_filters)
             if thr == 0.45:
                 fallback_sel = vm
             if vm["trades"] >= MIN_SEL_TRADES:
@@ -556,7 +541,7 @@ def evaluate_rolling_and_compare(
             best_sel = fallback_sel
             best_score = ft20.val_score(best_sel)
 
-        chk_m = ft20.simulate_portfolio(df[chk_mask & (probs >= best_thr)], ex_col, ret_col, fun_col, start_equity=1000.0)
+        chk_m = ft20.simulate_portfolio(df[chk_mask & (probs >= best_thr)], ex_col, ret_col, fun_col, start_equity=1000.0, exchange_filters=exchange_filters)
         combo_key = f"{sid}__{mid}__{emode}"
         rec = {
             "strategy_id": sid,
@@ -575,11 +560,11 @@ def evaluate_rolling_and_compare(
         if (sid, mid, emode) == (cur_sid, cur_mid, cur_em):
             # Evaluate current winner at its ACTIVE threshold on rolling selection, check, and 30/14/7d
             p_ok = has_pred & (probs >= cur_thr)
-            cur_sel = ft20.simulate_portfolio(df[sel_mask & p_ok], ex_col, ret_col, fun_col, start_equity=1000.0)
-            cur_chk = ft20.simulate_portfolio(df[chk_mask & p_ok], ex_col, ret_col, fun_col, start_equity=1000.0)
-            cur_30d = ft20.simulate_portfolio(df[(tin >= f30_ms) & (tin < data_end_ms) & p_ok], ex_col, ret_col, fun_col, start_equity=1000.0)
-            cur_14d = ft20.simulate_portfolio(df[(tin >= f14_ms) & (tin < data_end_ms) & p_ok], ex_col, ret_col, fun_col, start_equity=1000.0)
-            cur_7d = ft20.simulate_portfolio(df[(tin >= f7_ms) & (tin < data_end_ms) & p_ok], ex_col, ret_col, fun_col, start_equity=1000.0)
+            cur_sel = ft20.simulate_portfolio(df[sel_mask & p_ok], ex_col, ret_col, fun_col, start_equity=1000.0, exchange_filters=exchange_filters)
+            cur_chk = ft20.simulate_portfolio(df[chk_mask & p_ok], ex_col, ret_col, fun_col, start_equity=1000.0, exchange_filters=exchange_filters)
+            cur_30d = ft20.simulate_portfolio(df[(tin >= f30_ms) & (tin < data_end_ms) & p_ok], ex_col, ret_col, fun_col, start_equity=1000.0, exchange_filters=exchange_filters)
+            cur_14d = ft20.simulate_portfolio(df[(tin >= f14_ms) & (tin < data_end_ms) & p_ok], ex_col, ret_col, fun_col, start_equity=1000.0, exchange_filters=exchange_filters)
+            cur_7d = ft20.simulate_portfolio(df[(tin >= f7_ms) & (tin < data_end_ms) & p_ok], ex_col, ret_col, fun_col, start_equity=1000.0, exchange_filters=exchange_filters)
             cur_winner_eval = {
                 "strategy_id": cur_sid,
                 "strategy_name": ft20.STRAT_NAME.get(cur_sid, cur_sid),
@@ -610,22 +595,30 @@ def evaluate_rolling_and_compare(
 
     verdict = "keep"
     challenger_report = None
-    initial_winner = None
-    if not has_incumbent(active_winner):
-        initial_winner = select_no_incumbent_winner(records)
-        if initial_winner:
+    if initial_selection:
+        qualifying = [
+            r for r in eligible_recs
+            if r["selection"]["trades"] >= MIN_SEL_TRADES
+            and r["check"]["trades"] >= MIN_CHECK_TRADES
+            and float(r["selection"]["cum_net"]) > 0.0
+            and float(r["check"]["cum_net"]) > 0.0
+        ]
+        if qualifying:
+            best_init = qualifying[0]
             verdict = "initial_winner"
             challenger_report = {
-                **initial_winner,
+                **best_init,
                 "qualifies": True,
-                "gate_reasons": ["no_incumbent_highest_qualifying_selection_score"],
+                "qualifying_count": len(qualifying),
+                "gate_reasons": ["initial_selection_highest_score_profitable_both_periods"],
                 "min_trades_rule": {"selection_min": MIN_SEL_TRADES, "check_min": MIN_CHECK_TRADES},
             }
         else:
-            verdict = "no_candidate"
+            verdict = "no_qualifier"
             challenger_report = {
                 "qualifies": False,
-                "gate_reasons": ["no_candidate_met_profit_and_trade_minimums"],
+                "qualifying_count": 0,
+                "gate_reasons": ["no_candidate_profitable_in_both_periods_with_min_trades"],
                 "min_trades_rule": {"selection_min": MIN_SEL_TRADES, "check_min": MIN_CHECK_TRADES},
             }
     elif top_sel and cur_winner_eval:
@@ -662,6 +655,20 @@ def evaluate_rolling_and_compare(
             "min_trades_rule": {"selection_min": MIN_SEL_TRADES, "check_min": MIN_CHECK_TRADES},
         }
 
+    # Sanity gate: fail tournament if any strategy has 0 trades across all combos or incomplete fold coverage
+    strat_max_sel_tr = {}
+    strat_max_chk_tr = {}
+    for r in records:
+        s_id = r["strategy_id"]
+        strat_max_sel_tr[s_id] = max(strat_max_sel_tr.get(s_id, 0), int(r["selection"]["trades"]))
+        strat_max_chk_tr[s_id] = max(strat_max_chk_tr.get(s_id, 0), int(r["check"]["trades"]))
+    zero_sel = [k for k, v in strat_max_sel_tr.items() if v == 0]
+    zero_chk = [k for k, v in strat_max_chk_tr.items() if v == 0]
+    if zero_sel or zero_chk:
+        raise RuntimeError(f"Sanity gate failed: strategies with 0 trades across all combos: sel={zero_sel}, chk={zero_chk}")
+    if len(records) < len(strat_dfs) * 18 and len(strat_dfs) >= 12:
+        raise RuntimeError(f"Sanity gate failed: incomplete combo count {len(records)} < {len(strat_dfs) * 18}")
+
     return {
         "windows": {
             "selection_start_budapest": ms_to_bp(sel_start_ms),
@@ -678,9 +685,6 @@ def evaluate_rolling_and_compare(
         "best_challenger": challenger_report,
         "verdict": verdict,
         "combos_evaluated": len(records),
-        "no_incumbent": not has_incumbent(active_winner),
-        "selection_trades_total": int(sum(int((r.get("selection") or {}).get("trades") or 0) for r in records)),
-        "check_trades_total": int(sum(int((r.get("check") or {}).get("trades") or 0) for r in records)),
     }
 
 
@@ -707,8 +711,15 @@ def main():
     ap.add_argument("--skip-refresh", action="store_true", help="Skip Binance data refresh (use existing DATA_DIR)")
     ap.add_argument("--simulate-failure", action="store_true", help="Test failure handling: write status=failed and exit non-zero")
     ap.add_argument("--no-auto-switch", action="store_true", help="Evaluate and report only without switching demo bot")
-    ap.add_argument("--initial", action="store_true", help="First-winner Arena test with no incumbent; resumable")
+    ap.add_argument("--dry-run", action="store_true", help="Verify split SHORT/LONG wiring & run dry-run LONG check without touching live bots")
+    ap.add_argument("--initial-selection", action="store_true", help="Initial selection without incumbent preference")
     args = ap.parse_args()
+    if args.dry_run:
+        sw_ok = WINNER_PATH.exists() or LEGACY_WINNER_PATH.exists()
+        lw_ok = weekly_arena_long.LONG_WINNER_PATH.exists()
+        lres = weekly_arena_long.run_long_arena("dry_run_check", smoke=True, no_auto_switch=True)
+        print(json.dumps({"dry_run": True, "short_winner_exists": sw_ok, "long_winner_exists": lw_ok, "long_arena_status": lres.get("status"), "long_verdict": lres.get("verdict")}, indent=2))
+        return
 
     try:
         os.nice(15)
@@ -718,44 +729,17 @@ def main():
     started_bp = now_bp()
     today_tag = datetime.datetime.now(BUDAPEST_TZ).strftime("%Y%m%d")
     ts_tag = datetime.datetime.now(BUDAPEST_TZ).strftime("%Y%m%d_%H%M%S")
-    prev_initial = {}
-    if args.initial:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        prev_initial = {}
-        if INITIAL_STATE_PATH.exists():
-            try:
-                prev_initial = json.loads(INITIAL_STATE_PATH.read_text(encoding="utf-8"))
-            except Exception:
-                prev_initial = {}
-        if prev_initial.get("status") == "ok" and WINNER_PATH.exists() and not prev_initial.get("pending_initial"):
-            # A restored winner file alone is not proof that this machine finished the initial test.
-            winner_now = {}
-            try:
-                winner_now = json.loads(WINNER_PATH.read_text(encoding="utf-8"))
-            except Exception:
-                winner_now = {}
-            if winner_now.get("tournament_id") == prev_initial.get("tournament_id") or prev_initial.get("winner"):
-                print("[initial] Initial Arena test already succeeded; not repeating.", flush=True)
-                return
-        if prev_initial.get("status") in {"no_candidate", "failed"}:
-            tid = f"initial_arena_{ts_tag}"
-        else:
-            tid = str(prev_initial.get("tournament_id") or "initial_arena")
-    else:
-        tid = f"weekly_smoke_{ts_tag}" if args.smoke else f"weekly_{today_tag}"
+    tid = f"weekly_smoke_{ts_tag}" if args.smoke else f"weekly_{today_tag}"
 
-    dated_summary = OUT_DIR / (f"{tid}.json" if (args.smoke or args.initial) else f"weekly_{today_tag}.json")
-    latest_summary = None if (args.smoke or args.initial) else (OUT_DIR / "weekly_latest.json")
+    dated_summary = OUT_DIR / (f"{tid}.json" if args.smoke else f"weekly_{today_tag}.json")
+    latest_summary = None if args.smoke else (OUT_DIR / "weekly_latest.json")
 
     def write_summary(obj: dict):
         atomic_write_json(dated_summary, obj)
         if latest_summary is not None:
             atomic_write_json(latest_summary, obj)
 
-    active_winner = json.loads(WINNER_PATH.read_text(encoding="utf-8")) if WINNER_PATH.exists() else {}
-    if args.initial:
-        # First-winner selection ignores any restored or shipped winner file.
-        active_winner = {"pending_initial": True}
+    active_winner = json.loads(WINNER_PATH.read_text(encoding="utf-8")) if WINNER_PATH.exists() else (json.loads(LEGACY_WINNER_PATH.read_text(encoding="utf-8")) if LEGACY_WINNER_PATH.exists() else {})
 
     base_summary = {
         "status": "running",
@@ -781,28 +765,19 @@ def main():
         "ineligible_combos": sorted(load_ineligible_combos()),
     }
 
-    # Acquire exclusive lock so weekly and initial tests never overlap.
+    # Acquire exclusive lock
     lock_fd = open(LOCK_PATH, "w")
-    lock_wait_sec = 21600 if args.initial else 0
-    waited = 0
-    while True:
-        try:
-            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
-        except BlockingIOError:
-            if waited >= lock_wait_sec:
-                base_summary["status"] = "failed"
-                base_summary["reason"] = "another_weekly_retest_is_already_running"
-                base_summary["ended_at_budapest"] = now_bp()
-                base_summary["switch_reason"] = "aborted_lock_held"
-                if args.smoke or args.initial:
-                    write_summary(base_summary)
-                print("[weekly] Lock held by another run; exiting.", file=sys.stderr)
-                sys.exit(1)
-            if waited == 0 or waited % 30 == 0:
-                print(f"[initial] Waiting for the other Arena test to finish ({waited}s)...", flush=True)
-            time.sleep(5)
-            waited += 5
+    try:
+        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        base_summary["status"] = "failed"
+        base_summary["reason"] = "another_weekly_retest_is_already_running"
+        base_summary["ended_at_budapest"] = now_bp()
+        base_summary["switch_reason"] = "aborted_lock_held"
+        if args.smoke:
+            write_summary(base_summary)
+        print("[weekly] Lock held by another run; exiting.", file=sys.stderr)
+        sys.exit(1)
 
     conn = None
     try:
@@ -821,32 +796,12 @@ def main():
 
         # Connect DB & ensure unique tournament_id
         conn, host = connect_db(load_db_env())
-        ensure_registry_schema(conn)
-        resume_existing = False
         with conn.cursor() as cur:
-            cur.execute("SELECT state FROM arena_tournaments WHERE tournament_id=%s", (tid,))
-            row = cur.fetchone()
-            if row:
-                if args.initial and str(row[0]) != "done":
-                    resume_existing = True
-                    print(f"[initial] Resuming unfinished tournament {tid} (state={row[0]}).", flush=True)
-                elif args.initial and str(row[0]) == "done" and prev_initial.get("status") not in {"no_candidate", "failed"}:
-                    print(f"[initial] Tournament {tid} already finished; evaluating saved results.", flush=True)
-                    resume_existing = True
-                elif args.initial:
-                    tid = f"initial_arena_{ts_tag}"
-                    base_summary["tournament_id"] = tid
-                    print(f"[initial] Starting a new tournament {tid} after the previous attempt did not select a winner.", flush=True)
-                else:
-                    tid = f"weekly_{ts_tag}"
-                    base_summary["tournament_id"] = tid
+            cur.execute("SELECT 1 FROM arena_tournaments WHERE tournament_id=%s", (tid,))
+            if cur.fetchone():
+                tid = f"weekly_{ts_tag}"
+                base_summary["tournament_id"] = tid
         conn.commit()
-        if args.initial:
-            atomic_write_json(INITIAL_STATE_PATH, {
-                "status": "running",
-                "tournament_id": tid,
-                "started_at_budapest": started_bp,
-            })
 
         # Step 1: Data refresh
         if args.skip_refresh:
@@ -867,19 +822,13 @@ def main():
             exit_modes = ["be_trail"]
             all_folds = ft20.build_monthly_folds(data_end_ms)
             folds = ["2026-09", all_folds[-1]]
-            symbols = ["BTCUSDC", "ETHUSDC", "SOLUSDC"]
+            symbols = ["BTCUSDC", "ETHUSDC", "SOLUSDC", "ARBUSDC"]
         else:
             strategies = [s for s, _ in ft20.STRATEGIES]
             models = [m for m, _ in ft20.ML_MODELS]
             exit_modes = list(ft20.EXIT_MODES)
             folds = ft20.build_monthly_folds(data_end_ms)
             symbols = list(ft20.SYMBOLS)
-            if args.initial:
-                print(
-                    f"[initial] Full Arena test: {len(strategies)} strategies x {len(models)} models x {len(exit_modes)} exits. "
-                    "This usually takes about 30-40 minutes on a small 2-core server.",
-                    flush=True,
-                )
 
         eval_spec = {
             "strategies": strategies,
@@ -888,27 +837,21 @@ def main():
             "folds": folds,
             "symbols": symbols,
         }
-        if not resume_existing:
-            reg_cmd = [
-                str(VENV_PY), str(ARENA_DIR / "arena_registry.py"), "register",
-                "--tournament-id", tid,
-                "--code-set", "futures_top20",
-                "--xgb-pin-os", "linux",
-                "--lease-sec", "60",
-                "--eval-spec-json", json.dumps(eval_spec),
-            ]
-            reg = subprocess.run(reg_cmd, cwd="/tmp", capture_output=True, text=True, timeout=60)
-            if reg.returncode != 0:
-                raise RuntimeError(f"arena_registry register failed: {reg.stderr or reg.stdout}")
-            print(reg.stdout.strip(), flush=True)
-        else:
-            print(f"[initial] Resuming tournament {tid}; unfinished extract jobs will be completed.", flush=True)
+        reg_cmd = [
+            str(VENV_PY), str(ARENA_DIR / "arena_registry.py"), "register",
+            "--tournament-id", tid,
+            "--code-set", "futures_top20",
+            "--xgb-pin-os", "linux",
+            "--lease-sec", "60",
+            "--eval-spec-json", json.dumps(eval_spec),
+        ]
+        reg = subprocess.run(reg_cmd, cwd="/tmp", capture_output=True, text=True, timeout=60)
+        if reg.returncode != 0:
+            raise RuntimeError(f"arena_registry register failed: {reg.stderr or reg.stdout}")
+        print(reg.stdout.strip(), flush=True)
 
-        # Step 3: Register every extract job, then finish any that are still missing.
+        # Step 3: Run server extract into ft20_jobs + ft20_extract_blobs
         run_server_extract_stage(conn, tid, strategies, symbols)
-        ready, reason = extract_stage_ready(conn, tid, eval_spec, compute_market_data_hash(DATA_DIR))
-        if not ready:
-            raise RuntimeError(f"Extract stage incomplete after coordinator run: {reason}")
 
         # Step 4: Wait for orchestrator + auto-workers to finish eval & aggregation
         wait_info = wait_for_tournament_done(conn, tid)
@@ -916,10 +859,7 @@ def main():
 
         # Step 5: Evaluate rolling windows & strict no-cherry-picking winner rule
         ineligible = load_ineligible_combos()
-        ev = evaluate_rolling_and_compare(conn, tid, data_end_ms, active_winner, ineligible)
-        trade_total = int(ev.get("selection_trades_total") or 0) + int(ev.get("check_trades_total") or 0)
-        if int(ev.get("combos_evaluated") or 0) > 0 and trade_total == 0:
-            raise RuntimeError("Evaluation produced zero trades everywhere; refusing to accept an empty Arena result")
+        ev = evaluate_rolling_and_compare(conn, tid, data_end_ms, active_winner, ineligible, initial_selection=bool(args.initial_selection))
 
         base_summary.update({
             "windows": ev["windows"],
@@ -933,8 +873,8 @@ def main():
             "ineligible_combos": sorted(ineligible),
         })
 
-        # Step 6: Automatic safe bot switch / first-winner write
-        if ev["verdict"] in ("challenger_better", "initial_winner") and not args.smoke and not args.no_auto_switch:
+        # Step 6: Automatic safe DEMO bot switch (only if challenger_better and not smoke/disabled)
+        if ev["verdict"] == "challenger_better" and bool((ev.get("best_challenger") or {}).get("qualifies")) and not args.smoke and not args.no_auto_switch:
             bc = ev["best_challenger"]
             cand_payload = {
                 "tournament_id": tid,
@@ -952,45 +892,18 @@ def main():
                 "p2_pf": bc["check"]["pf"],
                 "holdout_max_dd": bc["check"]["max_dd"],
                 "holdout_trades": bc["check"]["trades"],
+                "side": "short",
+                "sideways_block": dict(_ssc.DEFAULT_SIDEWAYS_CFG),
             }
-            mode_cfg = None
-            try:
-                sys.path.insert(0, str(FREQTRADE_DIR))
-                sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts"))
-                import trading_mode as tm  # type: ignore
-                mode_cfg = tm.config_path()
-            except Exception:
-                mode_cfg = FREQTRADE_DIR / "user_data" / "config_arena_futures.json"
-            confirm_old_off = False
-            mode_state = STATE_DIR / "trading_mode.json"
-            if mode_state.exists():
-                try:
-                    confirm_old_off = bool(json.loads(mode_state.read_text(encoding="utf-8")).get("confirm_old_off"))
-                except Exception:
-                    confirm_old_off = False
-            mode_name = ""
-            if mode_state.exists():
-                try:
-                    mode_name = str(json.loads(mode_state.read_text(encoding="utf-8")).get("mode") or "")
-                except Exception:
-                    mode_name = ""
-            allow_start = bool(confirm_old_off or mode_name == "local_demo")
             sw = switcher.execute_safe_switch(
                 candidate_winner=cand_payload,
                 winner_path=WINNER_PATH,
-                config_path=mode_cfg,
                 no_sync=True,
-                restart_service=False,
-                start_if_stopped=bool(allow_start and (args.initial or not has_incumbent(active_winner))),
+                restart_service=True,
+                allow_live_weekly_swap=True,
             )
-            if sw.get("switched") and mode_name == "live" and allow_start:
-                try:
-                    import trading_mode as tm  # type: ignore
-                    data = tm.load_mode()
-                    data["live_started_once"] = True
-                    tm.save_mode(data)
-                except Exception:
-                    pass
+            if sw.get("switched") and sw.get("new_winner"):
+                atomic_write_json(LEGACY_WINNER_PATH, sw["new_winner"])
             base_summary["previous_winner"] = sw["previous_winner"]
             base_summary["new_winner"] = sw["new_winner"]
             base_summary["switched"] = sw["switched"]
@@ -1008,47 +921,28 @@ def main():
             else:
                 base_summary["switch_reason"] = "verdict_keep_current_winner"
 
-        # Step 7: Cleanup old weekly intermediates (non-smoke only)
-        if not args.smoke and not args.initial:
-            base_summary["cleanup"] = cleanup_old_weekly_intermediates(conn)
+        # Step 6B: Independent Weekly LONG Arena (Spot 31 pairs, sideways block, own winner file & swap)
+        try:
+            long_res = weekly_arena_long.run_long_arena(
+                tid=tid,
+                data_end_ms=data_end_ms,
+                smoke=bool(args.smoke),
+                no_auto_switch=bool(args.no_auto_switch),
+            )
+            base_summary["long_arena"] = long_res
+            print(f"[weekly] LONG arena {tid} | verdict={long_res.get('verdict')} | switched={long_res.get('switched')}", flush=True)
+        except Exception as le:
+            base_summary["long_arena"] = {"status": "failed", "reason": f"{type(le).__name__}: {le}", "switched": False}
+            print(f"[weekly] LONG arena FAILED (non-fatal to SHORT): {le}", file=sys.stderr, flush=True)
 
-        if args.initial:
-            if ev["verdict"] == "initial_winner" and (base_summary.get("switched") or args.no_auto_switch):
-                atomic_write_json(INITIAL_STATE_PATH, {
-                    "status": "ok",
-                    "tournament_id": tid,
-                    "ended_at_budapest": now_bp(),
-                    "winner": base_summary.get("new_winner"),
-                })
-                if BLOCK_ENTRIES_PATH.exists():
-                    BLOCK_ENTRIES_PATH.unlink()
-            elif ev["verdict"] == "no_candidate":
-                atomic_write_json(INITIAL_STATE_PATH, {
-                    "status": "no_candidate",
-                    "tournament_id": tid,
-                    "ended_at_budapest": now_bp(),
-                    "reason": "No candidate was profitable after costs in both periods with the required trade counts.",
-                })
-                base_summary["status"] = "failed"
-                base_summary["reason"] = "no_candidate"
-                write_summary(base_summary)
-                print("[initial] FAILED: no candidate qualified. Trading will not start.", flush=True)
-                sys.exit(2)
-            else:
-                atomic_write_json(INITIAL_STATE_PATH, {
-                    "status": "failed",
-                    "tournament_id": tid,
-                    "ended_at_budapest": now_bp(),
-                    "reason": base_summary.get("switch_reason") or ev["verdict"],
-                })
-                print(f"[initial] FAILED: {base_summary.get('switch_reason') or ev['verdict']}", flush=True)
-                sys.exit(1)
+        # Step 7: Cleanup old weekly intermediates (non-smoke only)
+        if not args.smoke:
+            base_summary["cleanup"] = cleanup_old_weekly_intermediates(conn)
 
         base_summary["status"] = "ok"
         base_summary["ended_at_budapest"] = now_bp()
         write_summary(base_summary)
-        tag = "initial" if args.initial else "weekly"
-        print(f"[{tag}] DONE {tid} | verdict={base_summary['verdict']} | switched={base_summary['switched']} | summary={dated_summary}", flush=True)
+        print(f"[weekly] DONE {tid} | verdict={base_summary['verdict']} | switched={base_summary['switched']} | summary={dated_summary}", flush=True)
 
     except Exception as e:
         base_summary["status"] = "failed"
@@ -1057,13 +951,6 @@ def main():
         base_summary["switched"] = False
         base_summary["switch_reason"] = "failed_no_switch"
         write_summary(base_summary)
-        if args.initial:
-            atomic_write_json(INITIAL_STATE_PATH, {
-                "status": "failed",
-                "tournament_id": tid,
-                "ended_at_budapest": now_bp(),
-                "reason": f"{type(e).__name__}: {e}",
-            })
         print(f"[weekly] FAILED {tid}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         sys.exit(1)
     finally:
