@@ -224,6 +224,8 @@ Ezeket kizárólag a titkosított `./scripts/backup.sh` mentés őrzi.
 
 Ez egy személyes projekt — ha valaki támogatni szeretné a fejlesztést, azért hálás vagyok:
 
+- **Buy Me a Coffee:** [https://buymeacoffee.com/kiralylacil](https://buymeacoffee.com/kiralylacil)
+
 Kriptós támogatási címek (önkéntes, memo / tag nem szükséges):
 
 - **BTC (Bitcoin hálózat):** `16rAfN19aXy1jp71x1XWKeDM4YADZWvTan`
@@ -451,6 +453,8 @@ All of those are stored exclusively in your encrypted `./scripts/backup.sh` arch
 ### 6. Donations
 
 This is a personal project — if you'd like to support development, I'm grateful:
+
+- **Buy Me a Coffee:** [https://buymeacoffee.com/kiralylacil](https://buymeacoffee.com/kiralylacil)
 
 Voluntary crypto donation addresses (no memo/tag needed):
 
