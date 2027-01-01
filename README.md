@@ -2,9 +2,9 @@
 
 [Magyar](#magyar) | [English](#english)
 
-> **Figyelmeztetés (HU):** Ez egy személyes / hobbi projekt. **Mindenki a saját felelősségére használja.** Nem pénzügyi tanácsadás; a kriptokereskedés tőkevesztéssel járhat, a szoftverre semmilyen garancia nincs. Ha valaki támogatni szeretné a fejlesztést, azért hálás vagyok: **[PayPal (paypal.me/palffylaszlo)](https://paypal.me/palffylaszlo)** (további lehetőségek lent a [Támogatás](#támogatás) résznél).
+> **Figyelmeztetés (HU):** Ez egy személyes / hobbi projekt. **Mindenki a saját felelősségére használja.** Nem pénzügyi tanácsadás; a kriptokereskedés tőkevesztéssel járhat, a szoftverre semmilyen garancia nincs. Ha valaki támogatni szeretné a fejlesztést, azért hálás vagyok (lásd lent a [Támogatás](#támogatás) részt).
 >
-> **Disclaimer (EN):** This is a personal / hobby project. **Everyone uses it at their own risk.** This is not financial advice; cryptocurrency trading involves substantial risk of loss, and this software is provided with no warranty. If you'd like to support development, I'm grateful: **[PayPal (paypal.me/palffylaszlo)](https://paypal.me/palffylaszlo)** (see also [Donations](#donations) below).
+> **Disclaimer (EN):** This is a personal / hobby project. **Everyone uses it at their own risk.** This is not financial advice; cryptocurrency trading involves substantial risk of loss, and this software is provided with no warranty. If you'd like to support development, I'm grateful (see [Donations](#donations) below).
 
 ---
 
@@ -223,8 +223,6 @@ Ezeket kizárólag a titkosított `./scripts/backup.sh` mentés őrzi.
 ### 6. Támogatás
 
 Ez egy személyes projekt — ha valaki támogatni szeretné a fejlesztést, azért hálás vagyok:
-
-- **PayPal:** [https://paypal.me/palffylaszlo](https://paypal.me/palffylaszlo)
 
 Kriptós támogatási címek (önkéntes, memo / tag nem szükséges):
 
@@ -453,8 +451,6 @@ All of those are stored exclusively in your encrypted `./scripts/backup.sh` arch
 ### 6. Donations
 
 This is a personal project — if you'd like to support development, I'm grateful:
-
-- **PayPal:** [https://paypal.me/palffylaszlo](https://paypal.me/palffylaszlo)
 
 Voluntary crypto donation addresses (no memo/tag needed):
 
